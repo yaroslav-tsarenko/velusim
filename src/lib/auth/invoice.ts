@@ -15,7 +15,17 @@ export interface InvoiceData {
   dataLabel: string;
   days: number;
   priceCents: number;
+  /** Multi-item orders: one row per plan line. When absent, title/dataLabel/days form the single line. */
+  lines?: InvoiceLine[];
   issuedAt: Date;
+}
+
+export interface InvoiceLine {
+  title: string;
+  dataLabel: string;
+  days: number;
+  unitPriceCents: number;
+  quantity: number;
 }
 
 const formatMoney = (cents: number, currency: string = "EUR") => {
@@ -90,12 +100,19 @@ export async function generateInvoicePdf(data: InvoiceData): Promise<Uint8Array>
   right("AMOUNT", 595 - M, y, bold, 8, muted);
   y -= 18;
 
-  // Line item
-  text(data.title, M, y, font, 11, ink);
-  right(formatMoney(data.priceCents, data.currency), 595 - M, y, font, 11, ink);
-  y -= 15;
-  text(`${data.dataLabel} · ${data.days} days validity · eSIM data plan`, M, y, font, 9, muted);
-  y -= 22;
+  // Line items
+  const lines: InvoiceLine[] = data.lines?.length
+    ? data.lines
+    : [{ title: data.title, dataLabel: data.dataLabel, days: data.days, unitPriceCents: data.priceCents, quantity: 1 }];
+  for (const line of lines) {
+    text(line.quantity > 1 ? `${line.title}  × ${line.quantity}` : line.title, M, y, font, 11, ink);
+    right(formatMoney(line.unitPriceCents * line.quantity, data.currency), 595 - M, y, font, 11, ink);
+    y -= 15;
+    const each = line.quantity > 1 ? ` · ${formatMoney(line.unitPriceCents, data.currency)} each` : "";
+    text(`${line.dataLabel} · ${line.days} days validity · eSIM data plan${each}`, M, y, font, 9, muted);
+    y -= 20;
+  }
+  y -= 2;
   page.drawLine({ start: { x: M, y }, end: { x: 595 - M, y }, thickness: 1, color: hair });
   y -= 22;
 
@@ -104,7 +121,17 @@ export async function generateInvoicePdf(data: InvoiceData): Promise<Uint8Array>
   right(formatMoney(data.priceCents, data.currency), 595 - M, y, bold, 13, emerald);
   y -= 40;
 
-  text("Payment received. This eSIM has been issued and delivered by email.", M, y, font, 9, muted);
+  const units = lines.reduce((n, l) => n + l.quantity, 0);
+  text(
+    units > 1
+      ? `Payment received. These ${units} eSIMs have been issued and delivered by email.`
+      : "Payment received. This eSIM has been issued and delivered by email.",
+    M,
+    y,
+    font,
+    9,
+    muted,
+  );
   y -= 13;
   text(`Questions? Contact ${site.supportEmail}`, M, y, font, 9, muted);
 

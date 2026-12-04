@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { Section, Container } from "@/components/ui/Section";
 import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
-import { CheckoutFlow } from "@/components/checkout/CheckoutFlow";
+import { CheckoutFlow, type CheckoutItem } from "@/components/checkout/CheckoutFlow";
 import { resolvePlanSummary, fallbackSummary } from "@/lib/data/summary";
+import { parseItemsParam } from "@/lib/cart";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { Pulse } from "@/components/ui/icons";
 
@@ -15,8 +16,18 @@ export const metadata: Metadata = {
 
 export default async function CheckoutPage({ searchParams }: PageProps<"/checkout">) {
   const sp = await searchParams;
-  const planId = typeof sp.plan === "string" ? sp.plan : undefined;
-  const plan = resolvePlanSummary(planId) ?? fallbackSummary();
+  // `?items=plan:qty,...` checks out the cart; `?plan=id` is a single "Get this plan".
+  const fromCart = typeof sp.items === "string";
+  let items: CheckoutItem[];
+  if (fromCart) {
+    items = parseItemsParam(sp.items as string).flatMap(({ planId, qty }) => {
+      const plan = resolvePlanSummary(planId);
+      return plan ? [{ plan, qty }] : [];
+    });
+  } else {
+    const planId = typeof sp.plan === "string" ? sp.plan : undefined;
+    items = [{ plan: resolvePlanSummary(planId) ?? fallbackSummary(), qty: 1 }];
+  }
 
   const user = await getCurrentUser();
   const account = user
@@ -47,7 +58,7 @@ export default async function CheckoutPage({ searchParams }: PageProps<"/checkou
         </div>
         <h1 className="mt-2 font-display text-4xl text-ink sm:text-5xl">Almost there — one tap to takeoff</h1>
         <div className="mt-10">
-          <CheckoutFlow plan={plan} account={account} />
+          <CheckoutFlow items={items} source={fromCart ? "cart" : "plan"} account={account} />
         </div>
       </Container>
     </Section>

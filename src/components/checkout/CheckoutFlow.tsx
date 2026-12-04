@@ -3,18 +3,25 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { PlanSummary } from "@/lib/data/summary";
-import type { OrderResult } from "@/lib/api/client";
+import type { IssuedEsim } from "@/lib/payments/orders";
 import { payWithBalance, createCorefyPayment } from "@/app/checkout/actions";
 import { Price } from "@/components/ui/Price";
 import { PaymentMarks } from "@/components/ui/PaymentMarks";
 import { InstallSteps } from "@/components/how/InstallSteps";
 import { usePreferences } from "@/components/providers/Preferences";
-import { QrCode } from "./QrCode";
+import { EsimDeliveryCard } from "./EsimDeliveryCard";
+import { replaceCart, clearCart, PENDING_CART_REF_KEY } from "@/components/cart/useCart";
+import { MAX_QTY_PER_LINE, type CartLine } from "@/lib/cart";
 import { Pulse, Check, Bolt, ArrowRight, Shield } from "@/components/ui/icons";
 import { site } from "@/lib/site";
 import { cn, formatCents } from "@/lib/utils";
 import { addressCountries } from "@/lib/auth/countries";
 import { CARD_PAYMENT_MIN_EUR } from "@/lib/payments/limits";
+
+export interface CheckoutItem {
+  plan: PlanSummary;
+  qty: number;
+}
 
 type Stage = "form" | "redirecting" | "done";
 type Method = "card" | "balance";
@@ -31,17 +38,51 @@ export interface CheckoutAccount {
   postalCode?: string;
 }
 
-export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: CheckoutAccount | null }) {
+export function CheckoutFlow({
+  items,
+  source,
+  account,
+}: {
+  items: CheckoutItem[];
+  /** "cart" when checking out the browser cart: quantity edits are saved back to it. */
+  source: "cart" | "plan";
+  account?: CheckoutAccount | null;
+}) {
   const { currency } = usePreferences();
-  const priceCents = Math.round(plan.price * 100);
+  const [qtys, setQtys] = useState<Record<string, number>>(() =>
+    Object.fromEntries(items.map((i) => [i.plan.id, i.qty])),
+  );
+  const lines = items
+    .map((i) => ({ plan: i.plan, qty: qtys[i.plan.id] ?? 0, unitCents: Math.round(i.plan.price * 100) }))
+    .filter((l) => l.qty > 0);
+  const cartLines: CartLine[] = lines.map((l) => ({ planId: l.plan.id, qty: l.qty }));
+  const totalCents = lines.reduce((sum, l) => sum + l.unitCents * l.qty, 0);
+
   const balanceCents = account?.balanceCents ?? 0;
-  const canPayFromBalance = !!account && balanceCents >= priceCents;
-  // The card processor has a minimum charge; cheaper plans can only be paid from balance.
-  const canPayByCard = priceCents >= CARD_PAYMENT_MIN_EUR * 100;
+  const canPayFromBalance = !!account && totalCents > 0 && balanceCents >= totalCents;
+  // The card processor has a minimum charge; smaller orders are paid from balance.
+  const canPayByCard = totalCents >= CARD_PAYMENT_MIN_EUR * 100;
 
   const [stage, setStage] = useState<Stage>("form");
-  const [method, setMethod] = useState<Method>(canPayByCard || !canPayFromBalance ? "card" : "balance");
+  const [preferredMethod, setPreferredMethod] = useState<Method>("card");
+  // Fall back to the other method when quantity changes make the chosen one unavailable.
+  const method: Method =
+    preferredMethod === "card"
+      ? canPayByCard || !canPayFromBalance
+        ? "card"
+        : "balance"
+      : canPayFromBalance || !canPayByCard
+        ? "balance"
+        : "card";
   const canPay = method === "balance" ? canPayFromBalance : canPayByCard;
+
+  function changeQty(planId: string, qty: number) {
+    const next = { ...qtys, [planId]: Math.max(0, Math.min(MAX_QTY_PER_LINE, qty)) };
+    setQtys(next);
+    if (source === "cart") {
+      replaceCart(items.map((i) => ({ planId: i.plan.id, qty: next[i.plan.id] ?? 0 })).filter((l) => l.qty > 0));
+    }
+  }
 
   // Customer snapshot fields
   const [firstName, setFirstName] = useState(account?.firstName ?? "");
@@ -54,9 +95,8 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
   const [postalCode, setPostalCode] = useState(account?.postalCode ?? "");
 
   const [agreed, setAgreed] = useState(false);
-  const [order, setOrder] = useState<OrderResult | null>(null);
+  const [delivered, setDelivered] = useState<{ ref: string; esims: IssuedEsim[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -66,9 +106,10 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
     if (method === "balance") {
       setStage("redirecting");
       try {
-        const res = await payWithBalance(plan.id);
-        if (res.ok && res.order) {
-          setOrder(res.order);
+        const res = await payWithBalance(cartLines);
+        if (res.ok && res.ref && res.esims?.length) {
+          if (source === "cart") clearCart();
+          setDelivered({ ref: res.ref, esims: res.esims });
           setStage("done");
         } else {
           setError(res.error ?? "We couldn't charge your balance. Please try again.");
@@ -84,7 +125,7 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
     // Card payment via Corefy / Sterling Pay Hosted Payment Page (HPP)
     setStage("redirecting");
     try {
-      const res = await createCorefyPayment(plan.id, {
+      const res = await createCorefyPayment(cartLines, {
         firstName,
         lastName,
         email,
@@ -96,8 +137,11 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
       });
 
       if (res.ok && res.hppUrl) {
+        if (source === "cart" && res.transactionRef) {
+          sessionStorage.setItem(PENDING_CART_REF_KEY, res.transactionRef);
+        }
         // Redirect browser to Corefy Hosted Payment Page
-        window.location.href = res.hppUrl;
+        window.location.assign(res.hppUrl);
       } else {
         setError(res.error ?? "Failed to initialize payment gateway. Please try again.");
         setStage("form");
@@ -108,8 +152,23 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
     }
   }
 
-  if (stage === "done" && order) {
-    return <Delivery plan={plan} order={order} email={email} copied={copied} setCopied={setCopied} />;
+  if (stage === "done" && delivered) {
+    return <Delivery orderRef={delivered.ref} esims={delivered.esims} email={account?.email ?? email} />;
+  }
+
+  if (!lines.length) {
+    return (
+      <div className="mx-auto max-w-lg rounded-panel glass p-8 text-center">
+        <h2 className="font-display text-2xl text-ink">Your cart is empty</h2>
+        <p className="mt-2 text-sm text-ink-muted">Pick a destination and add one or more eSIMs to your order.</p>
+        <Link
+          href="/destinations"
+          className="mt-6 inline-flex h-12 items-center gap-2 rounded-full bg-aurora px-6 text-sm font-medium text-on-aurora"
+        >
+          Browse destinations <ArrowRight className="size-4" />
+        </Link>
+      </div>
+    );
   }
 
   return (
@@ -127,21 +186,21 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
               <MethodTab
                 active={method === "card"}
                 disabled={!canPayByCard}
-                onClick={() => canPayByCard && setMethod("card")}
+                onClick={() => canPayByCard && setPreferredMethod("card")}
               >
                 Card (HPP)
               </MethodTab>
               <MethodTab
                 active={method === "balance"}
                 disabled={!canPayFromBalance}
-                onClick={() => canPayFromBalance && setMethod("balance")}
+                onClick={() => canPayFromBalance && setPreferredMethod("balance")}
               >
                 Balance · {formatCents(balanceCents, currency)}
               </MethodTab>
             </div>
             {!canPayFromBalance ? (
               <p className="mt-2 text-xs text-ink-muted">
-                Your balance is below this plan&apos;s price. Top up in your account to pay from balance.
+                Your balance is below this order&apos;s total. Top up in your account to pay from balance.
               </p>
             ) : null}
           </div>
@@ -149,18 +208,18 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
 
         {!canPayByCard ? (
           <p className="mt-4 rounded-xl border border-emerald/40 bg-emerald/10 px-4 py-3 text-sm text-emerald">
-            Card payments start at €{CARD_PAYMENT_MIN_EUR}. Plans under €{CARD_PAYMENT_MIN_EUR} are paid from your
-            balance:{" "}
+            Card payments start at €{CARD_PAYMENT_MIN_EUR} per order. Add more eSIMs (raise the quantity in the order
+            summary or add another plan) to pay by card
             {account ? (
-              <Link href="/account" className="font-medium underline">top up your balance</Link>
+              <>
+                , or pay from your balance (
+                <Link href="/account?tab=wallet" className="font-medium underline">top up</Link>).
+              </>
             ) : (
               <>
-                <Link href="/login" className="font-medium underline">sign in</Link> or{" "}
-                <Link href="/register" className="font-medium underline">create an account</Link> and top up your
-                balance
+                , or <Link href="/login" className="font-medium underline">sign in</Link> and pay from your balance.
               </>
             )}
-            , then come back to pay.
           </p>
         ) : null}
 
@@ -172,11 +231,11 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
             </div>
             <div className="flex items-center justify-between rounded-field bg-surface px-4 py-3 text-sm">
               <span className="text-ink-muted">Paying from balance</span>
-              <span className="font-mono font-semibold text-ink">{formatCents(priceCents, currency)}</span>
+              <span className="font-mono font-semibold text-ink">{formatCents(totalCents, currency)}</span>
             </div>
             <div className="flex items-center justify-between px-1 text-sm">
               <span className="text-ink-muted">Balance after purchase</span>
-              <span className="font-mono text-ink">{formatCents(balanceCents - priceCents, currency)}</span>
+              <span className="font-mono text-ink">{formatCents(balanceCents - totalCents, currency)}</span>
             </div>
           </fieldset>
         ) : (
@@ -333,11 +392,11 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
             </>
           ) : method === "balance" ? (
             <>
-              Pay {formatCents(priceCents, currency)} from balance <ArrowRight className="size-4" />
+              Pay {formatCents(totalCents, currency)} from balance <ArrowRight className="size-4" />
             </>
           ) : (
             <>
-              Proceed to payment · <Price usd={plan.price} /> <ArrowRight className="size-4" />
+              Proceed to payment · <Price usd={totalCents / 100} /> <ArrowRight className="size-4" />
             </>
           )}
         </button>
@@ -363,54 +422,129 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
       </form>
 
       {/* Order summary */}
-      <OrderTicket plan={plan} className="order-1 lg:order-2" />
+      <OrderTicket
+        lines={lines}
+        totalCents={totalCents}
+        onQtyChange={changeQty}
+        disabled={stage === "redirecting"}
+        className="order-1 lg:order-2"
+      />
     </div>
   );
 }
 
-function OrderTicket({ plan, className }: { plan: PlanSummary; className?: string }) {
+function OrderTicket({
+  lines,
+  totalCents,
+  onQtyChange,
+  disabled,
+  className,
+}: {
+  lines: { plan: PlanSummary; qty: number; unitCents: number }[];
+  totalCents: number;
+  onQtyChange: (planId: string, qty: number) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const { currency } = usePreferences();
+  const units = lines.reduce((n, l) => n + l.qty, 0);
+
   return (
     <aside className={cn("rounded-panel glass aurora-edge shadow-aurora", className)}>
-      <div className="p-6">
+      <div className="p-6 pb-4">
         <p className="eyebrow flex items-center gap-2">
           <Pulse className="size-4 text-emerald" />
           <span className="text-ink">Order summary</span>
+          {units > 1 ? <span className="text-ink-muted">· {units} eSIMs</span> : null}
         </p>
-        <h3 className="mt-1 font-display text-2xl text-ink">
-          <span aria-hidden className="mr-1.5">{plan.flag}</span>
-          {plan.title}
-        </h3>
-        <p className="font-mono text-[0.68rem] text-ink-muted">{plan.coords}</p>
       </div>
       <div className="signal-perf mx-6" aria-hidden />
-      <div className="p-6">
-        <dl className="space-y-2 font-mono text-sm">
-          <Line label="Data" value={plan.data} />
-          <Line label="Validity" value={`${plan.days} days`} />
-          <Line label="Network" value={`${plan.speed} · ${plan.network}`} />
-        </dl>
-        <div className="mt-4 flex items-center justify-between border-t border-hairline pt-4">
+      <ul className="divide-y divide-hairline px-6">
+        {lines.map(({ plan, qty, unitCents }) => (
+          <li key={plan.id} className="py-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-display text-xl text-ink">
+                  <span aria-hidden className="mr-1.5">{plan.flag}</span>
+                  {plan.title}
+                </h3>
+                <p className="mt-0.5 font-mono text-xs text-ink-muted">
+                  {plan.data} · {plan.days} days · {plan.speed} · {plan.network}
+                </p>
+              </div>
+              <span className="shrink-0 font-mono text-sm font-semibold text-ink">
+                {formatCents(unitCents * qty, currency)}
+              </span>
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <div className="inline-flex items-center rounded-full border border-hairline" role="group" aria-label={`Quantity of ${plan.title}`}>
+                <QtyButton label="Decrease quantity" disabled={disabled || qty <= 1} onClick={() => onQtyChange(plan.id, qty - 1)}>
+                  −
+                </QtyButton>
+                <span className="w-8 text-center font-mono text-sm text-ink" aria-live="polite">{qty}</span>
+                <QtyButton
+                  label="Increase quantity"
+                  disabled={disabled || qty >= MAX_QTY_PER_LINE}
+                  onClick={() => onQtyChange(plan.id, qty + 1)}
+                >
+                  +
+                </QtyButton>
+              </div>
+              <div className="flex items-center gap-3 text-xs text-ink-muted">
+                {qty > 1 ? <span className="font-mono">{formatCents(unitCents, currency)} each</span> : null}
+                {lines.length > 1 ? (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onQtyChange(plan.id, 0)}
+                    className="underline-offset-4 hover:text-ink hover:underline disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="px-6 pb-6">
+        <div className="flex items-center justify-between border-t border-hairline pt-4">
           <span className="text-sm text-ink-muted">Total due</span>
-          <Price usd={plan.price} className="text-2xl font-semibold text-ink" />
+          <span className="font-mono text-2xl font-semibold text-ink">{formatCents(totalCents, currency)}</span>
         </div>
+        <Link href="/destinations" className="mt-3 inline-block text-xs text-emerald underline-offset-4 hover:underline">
+          + Add another destination
+        </Link>
       </div>
     </aside>
   );
 }
 
-function Delivery({
-  plan,
-  order,
-  email,
-  copied,
-  setCopied,
+function QtyButton({
+  label,
+  disabled,
+  onClick,
+  children,
 }: {
-  plan: PlanSummary;
-  order: OrderResult;
-  email: string;
-  copied: boolean;
-  setCopied: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
 }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="grid size-9 place-items-center rounded-full text-lg text-ink transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      {children}
+    </button>
+  );
+}
+
+function Delivery({ orderRef, esims, email }: { orderRef: string; esims: IssuedEsim[]; email: string }) {
   return (
     <div className="mx-auto max-w-3xl">
       <div className="text-center">
@@ -419,55 +553,19 @@ function Delivery({
           <span aria-hidden className="absolute -inset-2 rounded-full border border-aurora-2/30 animate-pulse-ring [animation-delay:0.6s]" />
           <Check className="size-7" />
         </span>
-        <h2 className="mt-4 font-display text-4xl text-ink">Your eSIM is ready</h2>
+        <h2 className="mt-4 font-display text-4xl text-ink">
+          {esims.length > 1 ? `Your ${esims.length} eSIMs are ready` : "Your eSIM is ready"}
+        </h2>
         <p className="mt-2 text-ink-muted">
-          Order <span className="font-mono text-ink">{order.orderId}</span> · a copy is on its way to{" "}
+          Order <span className="font-mono text-ink">{orderRef}</span> · a copy is on its way to{" "}
           <span className="font-medium text-ink">{email}</span>.
         </p>
       </div>
 
-      <div className="glass aurora-edge relative mt-8 grid gap-6 overflow-hidden rounded-panel p-6 shadow-aurora sm:p-8 md:grid-cols-[auto_1fr] md:items-center">
-        <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-px animate-border-signal" />
-        <div className="mx-auto animate-fade-up">
-          <QrCode value={order.qrCode} />
-        </div>
-        <div>
-          <p className="eyebrow">Scan to install</p>
-          <h3 className="mt-1 font-display text-2xl text-ink">
-            <span aria-hidden className="mr-1.5">{plan.flag}</span>
-            {plan.title}
-          </h3>
-          <p className="mt-1 text-sm text-ink-muted">
-            {plan.data} · {plan.days} days · {plan.speed}
-          </p>
-
-          <div className="mt-4 space-y-1.5 rounded-field bg-surface p-4 font-mono text-xs text-ink">
-            <p className="flex justify-between gap-2">
-              <span className="text-ink-muted">SM-DP+</span>
-              <span>{order.smdpAddress}</span>
-            </p>
-            <p className="flex flex-col gap-1">
-              <span className="text-ink-muted">Activation code</span>
-              <span className="break-all">{order.activationCode}</span>
-            </p>
-          </div>
-          <button
-            onClick={() => {
-              navigator.clipboard?.writeText(order.activationCode);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1800);
-            }}
-            className="mt-3 inline-flex h-10 items-center gap-2 rounded-full glass px-4 text-sm font-medium text-ink hover:border-emerald"
-          >
-            {copied ? (
-              <>
-                <Check className="size-4 text-emerald" /> Copied
-              </>
-            ) : (
-              "Copy activation code"
-            )}
-          </button>
-        </div>
+      <div className="mt-8 space-y-6">
+        {esims.map((esim, i) => (
+          <EsimDeliveryCard key={esim.esimRef} esim={esim} index={i + 1} total={esims.length} />
+        ))}
       </div>
 
       <div className="mt-6 rounded-panel glass p-6 sm:p-8">
@@ -542,14 +640,5 @@ function Field({
       {children}
       {hint ? <span className="mt-1 block text-xs text-ink-muted">{hint}</span> : null}
     </label>
-  );
-}
-
-function Line({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between">
-      <dt className="text-ink-muted">{label}</dt>
-      <dd className="text-ink">{value}</dd>
-    </div>
   );
 }

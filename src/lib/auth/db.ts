@@ -124,5 +124,26 @@ async function createSchema(): Promise<void> {
       updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
+  // Multi-item (cart) orders: one row per plan line. Older orders have no rows
+  // here and are read from orders.plan_* instead.
+  await db`
+    CREATE TABLE IF NOT EXISTS order_items (
+      id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      order_ref        TEXT NOT NULL,
+      position         INTEGER NOT NULL,
+      plan_id          TEXT NOT NULL,
+      title            TEXT NOT NULL,
+      flag             TEXT NOT NULL,
+      data_label       TEXT NOT NULL,
+      days             INTEGER NOT NULL,
+      unit_price_cents BIGINT NOT NULL,
+      quantity         INTEGER NOT NULL,
+      UNIQUE (order_ref, position)
+    )
+  `;
+  // An order can issue several eSIMs: each keeps a unique order_ref
+  // (REF or REF-1, REF-2, ...) and points back to the order via parent_ref.
+  await db`ALTER TABLE esims ADD COLUMN IF NOT EXISTS parent_ref TEXT`;
+  await db`CREATE INDEX IF NOT EXISTS esims_parent_ref_idx ON esims (parent_ref)`;
 }
 

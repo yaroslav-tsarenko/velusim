@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AddToCartButton } from "@/components/cart/AddToCartButton";
 import { Section, Container, Eyebrow } from "@/components/ui/Section";
 import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
 import { Price } from "@/components/ui/Price";
@@ -72,6 +73,7 @@ export default function GlobalPlansPage() {
                   >
                     Get this plan <ArrowRight className="size-4" />
                   </Link>
+                  <AddToCartButton planId={p.id} className="mt-2" />
                 </div>
               </article>
             ))}

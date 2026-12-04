@@ -12,7 +12,9 @@ import { AccountButton } from "./AccountButton";
 import { usePreferences } from "@/components/providers/Preferences";
 import { nav } from "@/lib/site";
 import { cn, formatCents } from "@/lib/utils";
-import { Cart, Heart, ChevronDown, Menu } from "@/components/ui/icons";
+import { Cart, Heart, ChevronDown, Menu, QrGlyph } from "@/components/ui/icons";
+import { useCart } from "@/components/cart/useCart";
+import { encodeItemsParam } from "@/lib/cart";
 
 export interface AccountSummary {
   firstName: string;
@@ -25,6 +27,7 @@ export function Header({ account }: { account: AccountSummary | null }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const pathname = usePathname();
   const { currency } = usePreferences();
+  const cart = useCart();
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 8);
@@ -100,7 +103,13 @@ export function Header({ account }: { account: AccountSummary | null }) {
             ) : null}
             <AccountButton account={account} />
             <IconLink href="/account?tab=saved" label="Saved destinations" icon={<Heart className="size-5" />} />
-            <IconLink href="/account?tab=esims" label="My eSIMs" icon={<Cart className="size-5" />} />
+            <IconLink href="/account?tab=esims" label="My eSIMs" icon={<QrGlyph className="size-5" />} />
+            <IconLink
+              href={cart.units ? `/checkout?items=${encodeURIComponent(encodeItemsParam(cart.lines))}` : "/destinations"}
+              label={cart.units ? `Cart · ${cart.units} eSIM${cart.units > 1 ? "s" : ""}` : "Cart is empty"}
+              icon={<Cart className="size-5" />}
+              count={cart.units}
+            />
             <button
               type="button"
               aria-label="Open menu"

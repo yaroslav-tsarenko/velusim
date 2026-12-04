@@ -29,5 +29,14 @@ export async function GET(
     completedAt: order.completedAt,
     esimActivationCode: order.status === "processed" ? order.esimActivationCode : null,
     esimSmdpAddress: order.status === "processed" ? order.esimSmdpAddress : null,
+    items: order.items.map((i) => ({
+      planId: i.planId,
+      title: i.title,
+      flag: i.flag,
+      dataLabel: i.dataLabel,
+      days: i.days,
+      quantity: i.quantity,
+    })),
+    esims: order.status === "processed" ? order.esims : [],
   });
 }

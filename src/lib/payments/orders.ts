@@ -11,6 +11,8 @@ import { sendMail, invoiceEmail } from "@/lib/auth/mailer";
 import { logCorefyEvent } from "./corefy/logger";
 import type { CorefyStatus } from "./corefy/types";
 import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR, CARD_PAYMENT_MIN_EUR } from "./limits";
+import type { CartLine } from "@/lib/cart";
+import { resolveCart, describeCart } from "@/lib/data/cart";
 
 export interface CustomerSnapshot {
   firstName: string;
@@ -21,6 +23,29 @@ export interface CustomerSnapshot {
   street: string;
   city: string;
   postalCode: string;
+}
+
+/** One plan line of an order (quantity may be > 1). */
+export interface OrderItem {
+  planId: string;
+  title: string;
+  flag: string;
+  dataLabel: string;
+  days: number;
+  unitPriceCents: number;
+  quantity: number;
+}
+
+/** One eSIM issued for an order. */
+export interface IssuedEsim {
+  esimRef: string;
+  planId: string;
+  title: string;
+  flag: string;
+  dataLabel: string;
+  days: number;
+  activationCode: string;
+  smdpAddress: string;
 }
 
 export interface LocalOrder {
@@ -46,6 +71,10 @@ export interface LocalOrder {
   esimSmdpAddress: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Plan lines; empty for wallet top-ups. */
+  items: OrderItem[];
+  /** eSIMs issued so far (filled once the payment is processed). */
+  esims: IssuedEsim[];
 }
 
 const LOCAL_ORDERS_FILE = path.resolve(process.cwd(), "storage", "orders.json");
@@ -62,7 +91,12 @@ function readLocalFileOrders(): Record<string, LocalOrder> {
   if (!fs.existsSync(LOCAL_ORDERS_FILE)) return {};
   try {
     const raw = fs.readFileSync(LOCAL_ORDERS_FILE, "utf8");
-    return raw ? JSON.parse(raw) : {};
+    const orders: Record<string, LocalOrder> = raw ? JSON.parse(raw) : {};
+    for (const o of Object.values(orders)) {
+      o.items ??= legacyItems(o);
+      o.esims ??= legacyEsims(o);
+    }
+    return orders;
   } catch (err) {
     console.error("[orders] Failed to read storage/orders.json:", err);
     return {};
@@ -87,10 +121,51 @@ export function generateTransactionRef(): string {
 }
 
 export interface CreateOrderParams {
-  planId: string;
+  /** "wallet-topup" for top-ups; otherwise use `items`. */
+  planId?: string;
+  /** Plans to buy (eSIM orders). */
+  items?: CartLine[];
   userId?: number | null;
   amountCents?: number;
   customer: CustomerSnapshot;
+}
+
+/** Expands plan lines into one entry per eSIM to issue. */
+function expandUnits(items: OrderItem[]): OrderItem[] {
+  return items.flatMap((item) => Array.from({ length: item.quantity }, () => item));
+}
+
+/** Orders created before carts existed carry a single plan in orders.plan_*. */
+function legacyItems(order: LocalOrder): OrderItem[] {
+  if (order.planId === "wallet-topup") return [];
+  return [
+    {
+      planId: order.planId,
+      title: order.planTitle,
+      flag: resolvePlanSummary(order.planId)?.flag ?? "🌐",
+      dataLabel: order.planData,
+      days: order.planDays,
+      unitPriceCents: order.amountCents,
+      quantity: 1,
+    },
+  ];
+}
+
+function legacyEsims(order: LocalOrder): IssuedEsim[] {
+  if (!order.esimActivationCode || order.planId === "wallet-topup") return [];
+  const item = legacyItems(order)[0];
+  return [
+    {
+      esimRef: order.transactionRef,
+      planId: item.planId,
+      title: item.title,
+      flag: item.flag,
+      dataLabel: item.dataLabel,
+      days: item.days,
+      activationCode: order.esimActivationCode,
+      smdpAddress: order.esimSmdpAddress ?? "",
+    },
+  ];
 }
 
 /**
@@ -99,9 +174,11 @@ export interface CreateOrderParams {
  */
 export async function createLocalOrder(params: CreateOrderParams): Promise<LocalOrder> {
   let amountCents: number;
+  let planId: string;
   let planTitle: string;
   let planData: string;
   let planDays: number;
+  let items: OrderItem[] = [];
 
   if (params.planId === "wallet-topup") {
     if (
@@ -112,21 +189,29 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
       throw new Error("Invalid top-up amount");
     }
     amountCents = Math.round(params.amountCents);
+    planId = "wallet-topup";
     planTitle = "Wallet Top-up";
     planData = `€${(amountCents / 100).toFixed(2)} credits`;
     planDays = 0;
   } else {
-    const summary = resolvePlanSummary(params.planId);
-    if (!summary) {
-      throw new Error(`Invalid plan: ${params.planId}`);
+    const cart = resolveCart(params.items ?? (params.planId ? [{ planId: params.planId, qty: 1 }] : []));
+    if (!cart) {
+      throw new Error("Invalid order items");
     }
-    amountCents = Math.round(summary.price * 100);
+    amountCents = cart.totalCents;
     if (amountCents < CARD_PAYMENT_MIN_EUR * 100) {
       throw new Error(`Card payments start at €${CARD_PAYMENT_MIN_EUR}`);
     }
-    planTitle = summary.title;
-    planData = summary.data;
-    planDays = summary.days;
+    ({ planId, title: planTitle, data: planData, days: planDays } = describeCart(cart));
+    items = cart.lines.map((l) => ({
+      planId: l.plan.id,
+      title: l.plan.title,
+      flag: l.plan.flag,
+      dataLabel: l.plan.data,
+      days: l.plan.days,
+      unitPriceCents: l.unitCents,
+      quantity: l.qty,
+    }));
   }
 
   const transactionRef = generateTransactionRef();
@@ -156,7 +241,7 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
       )
       VALUES (
         ${transactionRef}, ${params.userId ?? null}, ${amountCents}, 'EUR',
-        ${params.planId}, ${planTitle}, ${planData}, ${planDays},
+        ${planId}, ${planTitle}, ${planData}, ${planDays},
         'pending', ${customerSnapshot.firstName}, ${customerSnapshot.lastName},
         ${customerSnapshot.email}, ${customerSnapshot.phone}, ${customerSnapshot.country},
         ${customerSnapshot.street}, ${customerSnapshot.city}, ${customerSnapshot.postalCode},
@@ -164,8 +249,18 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
       )
       RETURNING *
     `;
-    const r = rows[0];
-    return mapDbRowToOrder(r);
+    for (const [position, item] of items.entries()) {
+      await sql()`
+        INSERT INTO order_items (
+          order_ref, position, plan_id, title, flag, data_label, days, unit_price_cents, quantity
+        )
+        VALUES (
+          ${transactionRef}, ${position}, ${item.planId}, ${item.title}, ${item.flag},
+          ${item.dataLabel}, ${item.days}, ${item.unitPriceCents}, ${item.quantity}
+        )
+      `;
+    }
+    return { ...mapDbRowToOrder(rows[0]), items };
   }
 
   // File-based fallback for dev environment without database
@@ -176,7 +271,7 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
     userId: params.userId ?? null,
     amountCents,
     currency: "EUR",
-    planId: params.planId,
+    planId,
     planTitle,
     planData,
     planDays,
@@ -193,6 +288,8 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
     esimSmdpAddress: null,
     createdAt: now,
     updatedAt: now,
+    items,
+    esims: [],
   };
   orders[transactionRef] = order;
   writeLocalFileOrders(orders);
@@ -215,7 +312,7 @@ export async function lockOrderForPayment(transactionRef: string): Promise<Local
       WHERE transaction_ref = ${transactionRef}
       RETURNING *
     `;
-    return rows.length ? mapDbRowToOrder(rows[0]) : null;
+    return rows.length ? hydrateOrder(mapDbRowToOrder(rows[0])) : null;
   }
 
   const orders = readLocalFileOrders();
@@ -265,7 +362,7 @@ export async function getOrderByRef(transactionRef: string): Promise<LocalOrder 
   if (hasDatabase()) {
     await ensureSchema();
     const rows = await sql()`SELECT * FROM orders WHERE transaction_ref = ${transactionRef} LIMIT 1`;
-    return rows.length ? mapDbRowToOrder(rows[0]) : null;
+    return rows.length ? hydrateOrder(mapDbRowToOrder(rows[0])) : null;
   }
 
   const orders = readLocalFileOrders();
@@ -276,7 +373,7 @@ export async function getOrderByProviderInvoiceId(invoiceId: string): Promise<Lo
   if (hasDatabase()) {
     await ensureSchema();
     const rows = await sql()`SELECT * FROM orders WHERE provider_invoice_id = ${invoiceId} LIMIT 1`;
-    return rows.length ? mapDbRowToOrder(rows[0]) : null;
+    return rows.length ? hydrateOrder(mapDbRowToOrder(rows[0])) : null;
   }
 
   const orders = readLocalFileOrders();
@@ -319,6 +416,7 @@ export async function processOrderPayment(
 
     let activationCode: string | null = null;
     let smdpAddress: string | null = null;
+    let issued: IssuedEsim[] = [];
 
     if (isWalletTopUp) {
       // Credit wallet balance
@@ -338,52 +436,20 @@ export async function processOrderPayment(
         }
       }
     } else {
-      // Issue eSIM
-      let issuedEsim: OrderResult;
-      try {
-        issuedEsim = await issueEsimOrder(order.planId, order.customer.email);
-      } catch (err) {
-        console.error("[orders] Failed to issue eSIM for order", transactionRef, err);
-        const fallbackCode = `LPA:1$smdp.velusim.io$${order.planId.toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
-        issuedEsim = {
-          orderId: transactionRef,
-          qrCode: fallbackCode,
-          activationCode: fallbackCode,
-          smdpAddress: "smdp.velusim.io",
-        };
-      }
+      // Issue one eSIM per unit. A single-unit order keeps the order ref as the
+      // eSIM ref (as before carts); multi-unit orders use REF-1, REF-2, ...
+      issued = await issueOrderEsims(order);
+      activationCode = issued[0]?.activationCode ?? null;
+      smdpAddress = issued[0]?.smdpAddress ?? null;
 
-      activationCode = issuedEsim.activationCode;
-      smdpAddress = issuedEsim.smdpAddress;
-
-      // Persist eSIM record
-      if (hasDatabase()) {
+      if (hasDatabase() && order.userId) {
         try {
-          const countrySlug = getPlan(order.planId)?.countrySlug ?? null;
-          const summary = resolvePlanSummary(order.planId);
           await sql()`
-            INSERT INTO esims (
-              user_id, order_ref, email, plan_id, country_slug,
-              title, flag, data_label, days, price_cents,
-              activation_code, smdp_address
-            )
-            VALUES (
-              ${order.userId}, ${transactionRef}, ${order.customer.email},
-              ${order.planId}, ${countrySlug}, ${order.planTitle},
-              ${summary?.flag ?? "🌐"}, ${order.planData}, ${order.planDays},
-              ${order.amountCents}, ${issuedEsim.activationCode}, ${issuedEsim.smdpAddress}
-            )
-            ON CONFLICT (order_ref) DO NOTHING
+            INSERT INTO transactions (user_id, kind, description, amount_cents)
+            VALUES (${order.userId}, 'card_purchase', ${`${order.planTitle} · ${order.planData}`}, ${-order.amountCents})
           `;
-
-          if (order.userId) {
-            await sql()`
-              INSERT INTO transactions (user_id, kind, description, amount_cents)
-              VALUES (${order.userId}, 'card_purchase', ${`${order.planTitle} · ${order.planData}`}, ${-order.amountCents})
-            `;
-          }
         } catch (err) {
-          console.error("[orders] Failed to persist eSIM DB record:", err);
+          console.error("[orders] Failed to record card purchase transaction:", err);
         }
       }
     }
@@ -410,13 +476,14 @@ export async function processOrderPayment(
         if (options?.providerInvoiceId) orders[transactionRef].providerInvoiceId = options.providerInvoiceId;
         orders[transactionRef].esimActivationCode = activationCode;
         orders[transactionRef].esimSmdpAddress = smdpAddress;
+        orders[transactionRef].esims = issued;
         orders[transactionRef].updatedAt = now;
         writeLocalFileOrders(orders);
       }
     }
 
     // Generate and send branded PDF invoice by email (isolated best-effort, per spec section 8)
-    deliverInvoiceMail(order).catch((err) => {
+    deliverInvoiceMail({ ...order, esims: issued }).catch((err) => {
       console.error("[orders] Invoice email delivery failed:", err);
     });
 
@@ -509,11 +576,11 @@ export async function processOrderPayment(
           VALUES (${order.userId}, 'refund', 'Top-up refund reversal', ${-order.amountCents})
         `;
       } else {
-        // Deactivate issued eSIM
+        // Deactivate every eSIM issued for this order
         await sql()`
           UPDATE esims
           SET status = 'refunded'
-          WHERE order_ref = ${transactionRef}
+          WHERE order_ref = ${transactionRef} OR parent_ref = ${transactionRef}
         `;
       }
     } else {
@@ -574,6 +641,7 @@ async function deliverInvoiceMail(order: LocalOrder): Promise<void> {
       dataLabel: order.planData,
       days: order.planDays,
       priceCents: order.amountCents,
+      lines: order.items,
       issuedAt: new Date(),
     });
 
@@ -586,6 +654,7 @@ async function deliverInvoiceMail(order: LocalOrder): Promise<void> {
         dataLabel: order.planData,
         days: order.planDays,
         priceCents: order.amountCents,
+        lines: order.items,
       }),
       attachments: [{ filename: `invoice-${order.transactionRef}.pdf`, content: pdfBytes }],
     });
@@ -628,5 +697,109 @@ function mapDbRowToOrder(row: any): LocalOrder {
     esimSmdpAddress: row.esim_smdp_address ?? null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    items: [],
+    esims: [],
   };
+}
+
+function mapDbRowToEsim(row: any): IssuedEsim {
+  return {
+    esimRef: row.order_ref,
+    planId: row.plan_id,
+    title: row.title,
+    flag: row.flag,
+    dataLabel: row.data_label,
+    days: Number(row.days),
+    activationCode: row.activation_code,
+    smdpAddress: row.smdp_address,
+  };
+}
+
+/** Loads the order's plan lines and issued eSIMs (DB mode). */
+async function hydrateOrder(order: LocalOrder): Promise<LocalOrder> {
+  const itemRows = await sql()`
+    SELECT * FROM order_items WHERE order_ref = ${order.transactionRef} ORDER BY position
+  `;
+  const items: OrderItem[] = itemRows.length
+    ? itemRows.map((r: any) => ({
+        planId: r.plan_id,
+        title: r.title,
+        flag: r.flag,
+        dataLabel: r.data_label,
+        days: Number(r.days),
+        unitPriceCents: Number(r.unit_price_cents),
+        quantity: Number(r.quantity),
+      }))
+    : legacyItems(order);
+
+  const esimRows = await sql()`
+    SELECT * FROM esims
+    WHERE order_ref = ${order.transactionRef} OR parent_ref = ${order.transactionRef}
+    ORDER BY id
+  `;
+  const esims = esimRows.length ? esimRows.map(mapDbRowToEsim) : legacyEsims(order);
+  return { ...order, items, esims };
+}
+
+/**
+ * Issues one eSIM per unit of the order and stores each one. Units that already
+ * have an eSIM (from an earlier, interrupted run) are reused, not re-issued.
+ */
+async function issueOrderEsims(order: LocalOrder): Promise<IssuedEsim[]> {
+  const ref = order.transactionRef;
+  const units = expandUnits(order.items);
+  const existing = new Map(order.esims.map((e) => [e.esimRef, e]));
+  const issued: IssuedEsim[] = [];
+
+  for (const [i, item] of units.entries()) {
+    const esimRef = units.length === 1 ? ref : `${ref}-${i + 1}`;
+    const already = existing.get(esimRef);
+    if (already) {
+      issued.push(already);
+      continue;
+    }
+
+    let result: OrderResult;
+    try {
+      result = await issueEsimOrder(item.planId, order.customer.email);
+    } catch (err) {
+      console.error("[orders] Failed to issue eSIM for order", esimRef, err);
+      const fallbackCode = `LPA:1$smdp.velusim.io$${item.planId.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${i + 1}`;
+      result = { orderId: esimRef, qrCode: fallbackCode, activationCode: fallbackCode, smdpAddress: "smdp.velusim.io" };
+    }
+
+    const esim: IssuedEsim = {
+      esimRef,
+      planId: item.planId,
+      title: item.title,
+      flag: item.flag,
+      dataLabel: item.dataLabel,
+      days: item.days,
+      activationCode: result.activationCode,
+      smdpAddress: result.smdpAddress,
+    };
+
+    if (hasDatabase()) {
+      try {
+        await sql()`
+          INSERT INTO esims (
+            user_id, order_ref, parent_ref, email, plan_id, country_slug,
+            title, flag, data_label, days, price_cents,
+            activation_code, smdp_address
+          )
+          VALUES (
+            ${order.userId}, ${esimRef}, ${ref}, ${order.customer.email},
+            ${item.planId}, ${getPlan(item.planId)?.countrySlug ?? null}, ${item.title},
+            ${item.flag}, ${item.dataLabel}, ${item.days},
+            ${item.unitPriceCents}, ${esim.activationCode}, ${esim.smdpAddress}
+          )
+          ON CONFLICT (order_ref) DO NOTHING
+        `;
+      } catch (err) {
+        console.error("[orders] Failed to persist eSIM DB record:", err);
+      }
+    }
+    issued.push(esim);
+  }
+  return issued;
 }

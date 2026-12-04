@@ -105,13 +105,38 @@ interface InvoiceEmailData {
   dataLabel: string;
   days: number;
   priceCents: number;
+  /** Multi-item orders: one entry per plan line. */
+  lines?: { title: string; dataLabel: string; days: number; quantity: number }[];
 }
 
 export function invoiceEmail(data: InvoiceEmailData): Pick<Mail, "subject" | "html" | "text"> {
-  const price = `$${(data.priceCents / 100).toFixed(2)}`;
+  if (data.lines && data.lines.reduce((n, l) => n + l.quantity, 0) > 1) return multiInvoiceEmail(data, data.lines);
+  const price = `€${(data.priceCents / 100).toFixed(2)}`;
   const hi = data.firstName ? `Hi ${data.firstName},` : "Hi there,";
   const subject = `Your Velusim invoice ${data.orderRef}`;
   const text = `${hi}\n\nThank you for your purchase. Your eSIM has been issued and is ready to install from your account.\n\nOrder: ${data.orderRef}\nPlan: ${data.title}\nData: ${data.dataLabel} · ${data.days} days validity\nTotal paid: ${price}\n\nA PDF invoice is attached to this email.\n\nSafe travels,\nThe Velusim team\n${site.company} · ${site.url}`;
   const html = `<p>${hi}</p><p>Thank you for your purchase. Your eSIM has been issued and is ready to install from your account.</p><table style="border-collapse:collapse"><tr><td style="padding:2px 12px 2px 0;color:#697">Order</td><td>${data.orderRef}</td></tr><tr><td style="padding:2px 12px 2px 0;color:#697">Plan</td><td>${data.title}</td></tr><tr><td style="padding:2px 12px 2px 0;color:#697">Data</td><td>${data.dataLabel} · ${data.days} days validity</td></tr><tr><td style="padding:2px 12px 2px 0;color:#697">Total paid</td><td><strong>${price}</strong></td></tr></table><p>A PDF invoice is attached to this email.</p><p>Safe travels,<br/>The Velusim team<br/><span style="color:#697">${site.company} · ${site.url}</span></p>`;
   return { subject, text, html };
+}
+
+function multiInvoiceEmail(
+  data: InvoiceEmailData,
+  lines: NonNullable<InvoiceEmailData["lines"]>,
+): Pick<Mail, "subject" | "html" | "text"> {
+  const price = `€${(data.priceCents / 100).toFixed(2)}`;
+  const hi = data.firstName ? `Hi ${data.firstName},` : "Hi there,";
+  const units = lines.reduce((n, l) => n + l.quantity, 0);
+  const label = (l: (typeof lines)[number]) =>
+    `${l.title} · ${l.dataLabel} · ${l.days} days${l.quantity > 1 ? ` × ${l.quantity}` : ""}`;
+  const subject = `Your Velusim invoice ${data.orderRef}`;
+  const text = `${hi}\n\nThank you for your purchase. Your ${units} eSIMs have been issued and are ready to install from your account.\n\nOrder: ${data.orderRef}\n${lines.map((l) => `- ${label(l)}`).join("\n")}\nTotal paid: ${price}\n\nA PDF invoice is attached to this email.\n\nSafe travels,\nThe Velusim team\n${site.company} · ${site.url}`;
+  const rows = lines
+    .map((l) => `<tr><td style="padding:2px 12px 2px 0;color:#697">eSIM</td><td>${escapeHtml(label(l))}</td></tr>`)
+    .join("");
+  const html = `<p>${hi}</p><p>Thank you for your purchase. Your ${units} eSIMs have been issued and are ready to install from your account.</p><table style="border-collapse:collapse"><tr><td style="padding:2px 12px 2px 0;color:#697">Order</td><td>${data.orderRef}</td></tr>${rows}<tr><td style="padding:2px 12px 2px 0;color:#697">Total paid</td><td><strong>${price}</strong></td></tr></table><p>A PDF invoice is attached to this email.</p><p>Safe travels,<br/>The Velusim team<br/><span style="color:#697">${site.company} · ${site.url}</span></p>`;
+  return { subject, text, html };
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }

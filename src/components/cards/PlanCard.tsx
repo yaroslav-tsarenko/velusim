@@ -6,6 +6,7 @@ import { StampBadge } from "@/components/ui/StampBadge";
 import { ArrowRight } from "@/components/ui/icons";
 import { SignalRoute } from "@/components/ui/SignalRoute";
 import { cn } from "@/lib/utils";
+import { AddToCartButton } from "@/components/cart/AddToCartButton";
 
 interface PlanCardProps {
   plan: Plan;
@@ -90,6 +91,7 @@ export function PlanCard({ plan, country, featured }: PlanCardProps) {
           Get this plan
           <ArrowRight className="size-4 transition-transform duration-[var(--dur-base)] group-hover:translate-x-0.5" />
         </Link>
+        <AddToCartButton planId={plan.id} className="mt-2" />
         <p className="mt-2.5 text-center text-xs text-ink-muted">
           Instant QR delivery · Works on {country.speeds.join("/")}
         </p>

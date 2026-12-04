@@ -1,7 +1,6 @@
 "use server";
 
 import { z } from "zod";
-import { resolvePlanSummary } from "@/lib/data/summary";
 import { sql, ensureSchema, hasDatabase } from "@/lib/auth/db";
 import { readSession } from "@/lib/auth/session";
 import { createOrder as issueEsimOrder, type OrderResult } from "@/lib/api/client";
@@ -18,6 +17,9 @@ import { createPaymentInvoice } from "@/lib/payments/corefy/client";
 import { logCorefyEvent } from "@/lib/payments/corefy/logger";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR, CARD_PAYMENT_MIN_EUR } from "@/lib/payments/limits";
+import type { CartLine } from "@/lib/cart";
+import { resolveCart, describeCart, type ResolvedCart } from "@/lib/data/cart";
+import { generateTransactionRef, type IssuedEsim } from "@/lib/payments/orders";
 
 const checkoutCustomerSchema = z.object({
   firstName: z.string().trim().min(1, "First name is required").max(60),
@@ -49,11 +51,12 @@ export interface CreateCorefyPaymentResult {
  * 6. Stores provider invoice ID and returns verified HPP URL.
  */
 export async function createCorefyPayment(
-  planId: string,
+  items: CartLine[],
   rawCustomer: CheckoutCustomerInput
 ): Promise<CreateCorefyPaymentResult> {
-  if (!planId) {
-    return { ok: false, error: "Missing plan selection." };
+  const cart = resolveCart(items);
+  if (!cart) {
+    return { ok: false, error: "Your order is empty or contains a plan we no longer sell." };
   }
 
   const parsed = checkoutCustomerSchema.safeParse(rawCustomer);
@@ -62,14 +65,10 @@ export async function createCorefyPayment(
   }
   const customer: CustomerSnapshot = parsed.data;
 
-  const summary = resolvePlanSummary(planId);
-  if (!summary) {
-    return { ok: false, error: "Plan not found." };
-  }
-  if (summary.price < CARD_PAYMENT_MIN_EUR) {
+  if (cart.totalCents < CARD_PAYMENT_MIN_EUR * 100) {
     return {
       ok: false,
-      error: `Card payments start at €${CARD_PAYMENT_MIN_EUR}. Top up your balance and pay for this plan from it.`,
+      error: `Card payments start at €${CARD_PAYMENT_MIN_EUR}. Add more eSIMs to your order or pay from your balance.`,
     };
   }
 
@@ -82,7 +81,7 @@ export async function createCorefyPayment(
 
   // 1. Create local order with status 'pending'
   const order = await createLocalOrder({
-    planId,
+    items,
     userId,
     customer,
   });
@@ -100,7 +99,7 @@ export async function createCorefyPayment(
     const invoice = await createPaymentInvoice({
       transactionRef: order.transactionRef,
       amountEur: order.amountCents / 100,
-      description: `Velusim eSIM: ${order.planTitle} (${order.planData})`,
+      description: `Velusim eSIM: ${order.planTitle} (${order.planData})`.slice(0, 250),
       customer: {
         userId,
         firstName: customer.firstName,
@@ -142,7 +141,9 @@ export async function createCorefyPayment(
 export interface WalletPayResult {
   ok: boolean;
   error?: string;
-  order?: OrderResult;
+  /** Reference shared by every eSIM of this purchase. */
+  ref?: string;
+  esims?: IssuedEsim[];
 }
 
 /**
@@ -227,88 +228,145 @@ export async function createWalletTopUpPayment(amountEur: number): Promise<Creat
 }
 
 /**
- * Charges a signed-in buyer's wallet balance for a plan and issues the eSIM.
+ * Charges a signed-in buyer's wallet balance for the order and issues one eSIM
+ * per unit. Units that fail to issue are credited back.
  */
-export async function payWithBalance(planId: string): Promise<WalletPayResult> {
-  if (!planId) return { ok: false, error: "Missing plan." };
+export async function payWithBalance(items: CartLine[]): Promise<WalletPayResult> {
+  const cart = resolveCart(items);
+  if (!cart) return { ok: false, error: "Your order is empty or contains a plan we no longer sell." };
   if (!hasDatabase()) return { ok: false, error: "Balance payments are unavailable right now." };
 
   const session = await readSession();
   if (!session) return { ok: false, error: "Please sign in to pay from your balance." };
-
-  const summary = resolvePlanSummary(planId);
-  if (!summary) return { ok: false, error: "We couldn't find that plan." };
-  const priceCents = Math.round(summary.price * 100);
+  const userId = Number(session.userId);
+  const totalCents = cart.totalCents;
 
   await ensureSchema();
-  const rows = await sql()`SELECT email, balance_cents FROM users WHERE id = ${session.userId} LIMIT 1`;
+  const rows = await sql()`SELECT email, first_name, balance_cents FROM users WHERE id = ${userId} LIMIT 1`;
   if (!rows.length) return { ok: false, error: "Account not found." };
   const email = rows[0].email as string;
-  if (Number(rows[0].balance_cents) < priceCents) {
-    return { ok: false, error: "Your balance is too low for this plan. Top up and try again." };
+  const firstName = (rows[0].first_name as string | null) ?? undefined;
+  if (Number(rows[0].balance_cents) < totalCents) {
+    return { ok: false, error: "Your balance is too low for this order. Top up and try again." };
   }
 
   const debit = await sql()`
-    UPDATE users SET balance_cents = balance_cents - ${priceCents}
-    WHERE id = ${session.userId} AND balance_cents >= ${priceCents}
+    UPDATE users SET balance_cents = balance_cents - ${totalCents}
+    WHERE id = ${userId} AND balance_cents >= ${totalCents}
     RETURNING id
   `;
   if (!debit.length) return { ok: false, error: "Your balance changed. Please try again." };
 
-  let order: OrderResult;
-  try {
-    order = await issueEsimOrder(planId, email);
-  } catch {
-    await sql()`UPDATE users SET balance_cents = balance_cents + ${priceCents} WHERE id = ${session.userId}`;
+  const ref = generateTransactionRef();
+  const units = cart.lines.flatMap((l) => Array.from({ length: l.qty }, () => l));
+  const esims: IssuedEsim[] = [];
+  let refundCents = 0;
+
+  for (const [i, line] of units.entries()) {
+    const esimRef = units.length === 1 ? ref : `${ref}-${i + 1}`;
+    let issued: OrderResult;
+    try {
+      issued = await issueEsimOrder(line.plan.id, email);
+    } catch (err) {
+      console.error("[checkout] Balance purchase could not issue eSIM", esimRef, err);
+      refundCents += line.unitCents;
+      continue;
+    }
+    const esim: IssuedEsim = {
+      esimRef,
+      planId: line.plan.id,
+      title: line.plan.title,
+      flag: line.plan.flag,
+      dataLabel: line.plan.data,
+      days: line.plan.days,
+      activationCode: issued.activationCode,
+      smdpAddress: issued.smdpAddress,
+    };
+    esims.push(esim);
+    try {
+      await sql()`
+        INSERT INTO esims (user_id, order_ref, parent_ref, email, plan_id, country_slug, title, flag, data_label, days, price_cents, activation_code, smdp_address)
+        VALUES (${userId}, ${esimRef}, ${ref}, ${email}, ${line.plan.id}, ${getPlan(line.plan.id)?.countrySlug ?? null}, ${line.plan.title}, ${line.plan.flag}, ${line.plan.data}, ${line.plan.days}, ${line.unitCents}, ${esim.activationCode}, ${esim.smdpAddress})
+        ON CONFLICT (order_ref) DO NOTHING
+      `;
+    } catch (err) {
+      console.error("[checkout] Failed to persist balance eSIM", esimRef, err);
+    }
+  }
+
+  if (refundCents > 0) {
+    await sql()`UPDATE users SET balance_cents = balance_cents + ${refundCents} WHERE id = ${userId}`;
+  }
+  if (!esims.length) {
     return { ok: false, error: "We couldn't issue the eSIM. Your balance was not charged." };
   }
 
-  await persistWalletOrder(planId, email, order, priceCents, Number(session.userId));
-  return { ok: true, order };
+  const chargedCents = totalCents - refundCents;
+  await recordBalancePurchase({ ref, cart, esims, email, firstName, userId, chargedCents });
+  return { ok: true, ref, esims };
 }
 
-async function persistWalletOrder(
-  planId: string,
-  email: string,
-  order: OrderResult,
-  priceCents: number,
-  userId: number
-): Promise<void> {
-  if (!hasDatabase()) return;
+async function recordBalancePurchase(args: {
+  ref: string;
+  cart: ResolvedCart;
+  esims: IssuedEsim[];
+  email: string;
+  firstName?: string;
+  userId: number;
+  chargedCents: number;
+}): Promise<void> {
+  const { ref, cart, esims, email, firstName, userId, chargedCents } = args;
+  // Bill only what was actually issued.
+  const issuedCount = new Map<string, number>();
+  for (const e of esims) issuedCount.set(e.planId, (issuedCount.get(e.planId) ?? 0) + 1);
+  const lines = cart.lines
+    .filter((l) => issuedCount.has(l.plan.id))
+    .map((l) => ({
+      title: l.plan.title,
+      dataLabel: l.plan.data,
+      days: l.plan.days,
+      unitPriceCents: l.unitCents,
+      quantity: issuedCount.get(l.plan.id)!,
+    }));
+  const summary = describeCart(cart);
+  const description = esims.length === 1 ? `${esims[0].title} · ${esims[0].dataLabel}` : `${esims.length} eSIMs · ${summary.data}`;
+
   try {
-    const summary = resolvePlanSummary(planId);
-    if (!summary) return;
-    const countrySlug = getPlan(planId)?.countrySlug ?? null;
-
-    await ensureSchema();
-    await sql()`
-      INSERT INTO esims (user_id, order_ref, email, plan_id, country_slug, title, flag, data_label, days, price_cents, activation_code, smdp_address)
-      VALUES (${userId}, ${order.orderId}, ${email}, ${planId}, ${countrySlug}, ${summary.title}, ${summary.flag}, ${summary.data}, ${summary.days}, ${priceCents}, ${order.activationCode}, ${order.smdpAddress})
-      ON CONFLICT (order_ref) DO NOTHING
-    `;
-
     await sql()`
       INSERT INTO transactions (user_id, kind, description, amount_cents)
-      VALUES (${userId}, 'balance_purchase', ${`${summary.title} · ${summary.data}`}, ${-priceCents})
+      VALUES (${userId}, 'balance_purchase', ${description.slice(0, 200)}, ${-chargedCents})
     `;
+  } catch (err) {
+    console.error("[checkout] Failed to record balance purchase:", err);
+  }
 
+  try {
+    const first = lines[0];
     const pdf = await generateInvoicePdf({
-      orderRef: order.orderId,
+      orderRef: ref,
       email,
       currency: "EUR",
-      title: summary.title,
-      dataLabel: summary.data,
-      days: summary.days,
-      priceCents,
+      title: first.title,
+      dataLabel: first.dataLabel,
+      days: first.days,
+      priceCents: chargedCents,
+      lines,
       issuedAt: new Date(),
     });
-
     await sendMail({
       to: email,
-      ...invoiceEmail({ firstName: undefined, orderRef: order.orderId, title: summary.title, dataLabel: summary.data, days: summary.days, priceCents }),
-      attachments: [{ filename: `invoice-${order.orderId}.pdf`, content: pdf }],
+      ...invoiceEmail({
+        firstName,
+        orderRef: ref,
+        title: first.title,
+        dataLabel: first.dataLabel,
+        days: first.days,
+        priceCents: chargedCents,
+        lines,
+      }),
+      attachments: [{ filename: `invoice-${ref}.pdf`, content: pdf }],
     });
   } catch (err) {
-    console.error("[checkout] persistWalletOrder failed:", err);
+    console.error("[checkout] Balance purchase invoice email failed:", err);
   }
 }

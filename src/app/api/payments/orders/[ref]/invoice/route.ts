@@ -69,6 +69,7 @@ export async function GET(
       dataLabel: order.planData,
       days: order.planDays,
       priceCents: order.amountCents,
+      lines: order.items,
       issuedAt: order.completedAt ? new Date(order.completedAt) : new Date(order.createdAt),
     });
 

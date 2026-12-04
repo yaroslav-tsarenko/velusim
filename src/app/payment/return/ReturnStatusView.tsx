@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { QrCode } from "@/components/checkout/QrCode";
+import { EsimDeliveryCard, type DeliveredEsim } from "@/components/checkout/EsimDeliveryCard";
+import { clearCart, PENDING_CART_REF_KEY } from "@/components/cart/useCart";
 import { InstallSteps } from "@/components/how/InstallSteps";
-import { Check, Bolt, ArrowRight, Shield } from "@/components/ui/icons";
+import { Check, ArrowRight, Shield } from "@/components/ui/icons";
 
 interface OrderStatusResponse {
   transactionRef: string;
@@ -18,6 +19,7 @@ interface OrderStatusResponse {
   completedAt: string | null;
   esimActivationCode: string | null;
   esimSmdpAddress: string | null;
+  esims?: DeliveredEsim[];
 }
 
 export function ReturnStatusView({ initialRef }: { initialRef: string }) {
@@ -25,8 +27,16 @@ export function ReturnStatusView({ initialRef }: { initialRef: string }) {
   const [order, setOrder] = useState<OrderStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [pollCount, setPollCount] = useState(0);
+  const paidRef = order?.status === "processed" && order.esimActivationCode ? order.transactionRef : null;
+
+  // Empty the cart once the order it was checked out into is paid.
+  useEffect(() => {
+    if (paidRef && sessionStorage.getItem(PENDING_CART_REF_KEY) === paidRef) {
+      sessionStorage.removeItem(PENDING_CART_REF_KEY);
+      clearCart();
+    }
+  }, [paidRef]);
 
   useEffect(() => {
     let ignore = false;
@@ -166,6 +176,19 @@ export function ReturnStatusView({ initialRef }: { initialRef: string }) {
   // 2. Success state: eSIM purchase
   if (order.status === "processed" && order.esimActivationCode) {
     const invoiceUrl = `/api/payments/orders/${encodeURIComponent(order.transactionRef)}/invoice?email=${encodeURIComponent(order.customerEmail)}`;
+    const esims: DeliveredEsim[] = order.esims?.length
+      ? order.esims
+      : [
+          {
+            esimRef: order.transactionRef,
+            title: order.planTitle,
+            flag: "🌐",
+            dataLabel: order.planData,
+            days: order.planDays,
+            activationCode: order.esimActivationCode,
+            smdpAddress: order.esimSmdpAddress ?? "",
+          },
+        ];
 
     return (
       <div className="mx-auto max-w-3xl">
@@ -182,60 +205,21 @@ export function ReturnStatusView({ initialRef }: { initialRef: string }) {
           </p>
         </div>
 
-        {/* eSIM Delivery Card */}
-        <div className="glass aurora-edge relative mt-8 grid gap-6 overflow-hidden rounded-panel p-6 shadow-aurora sm:p-8 md:grid-cols-[auto_1fr] md:items-center">
-          <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-px animate-border-signal" />
-          <div className="mx-auto animate-fade-up">
-            <QrCode value={order.esimActivationCode} />
-          </div>
-          <div>
-            <p className="eyebrow flex items-center gap-1.5">
-              <Bolt className="size-3.5 text-emerald" /> Scan to install immediately
-            </p>
-            <h2 className="mt-1 font-display text-2xl text-ink">{order.planTitle}</h2>
-            <p className="mt-1 text-sm text-ink-muted">
-              {order.planData} · {order.planDays} days validity
-            </p>
-
-            <div className="mt-4 space-y-1.5 rounded-field bg-surface p-4 font-mono text-xs text-ink">
-              <p className="flex justify-between gap-2">
-                <span className="text-ink-muted">SM-DP+</span>
-                <span>{order.esimSmdpAddress ?? "smdp.velusim.io"}</span>
-              </p>
-              <p className="flex flex-col gap-1">
-                <span className="text-ink-muted">Activation code</span>
-                <span className="break-all">{order.esimActivationCode}</span>
-              </p>
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(order.esimActivationCode!);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
-                }}
-                className="inline-flex h-10 items-center gap-2 rounded-full glass px-4 text-sm font-medium text-ink hover:border-emerald"
-              >
-                {copied ? (
-                  <>
-                    <Check className="size-4 text-emerald" /> Copied
-                  </>
-                ) : (
-                  "Copy activation code"
-                )}
-              </button>
-
-              <a
-                href={invoiceUrl}
-                download
-                className="inline-flex h-10 items-center gap-2 rounded-full glass px-4 text-sm font-medium text-ink hover:border-emerald"
-              >
-                Download PDF Invoice
-              </a>
-            </div>
-          </div>
+        {/* eSIM delivery cards — one per issued eSIM */}
+        <div className="mt-8 space-y-6">
+          {esims.map((esim, i) => (
+            <EsimDeliveryCard key={esim.esimRef} esim={esim} index={i + 1} total={esims.length}>
+              {i === 0 ? (
+                <a
+                  href={invoiceUrl}
+                  download
+                  className="inline-flex h-10 items-center gap-2 rounded-full glass px-4 text-sm font-medium text-ink hover:border-emerald"
+                >
+                  Download PDF Invoice
+                </a>
+              ) : null}
+            </EsimDeliveryCard>
+          ))}
         </div>
 
         {/* Installation Guide */}
