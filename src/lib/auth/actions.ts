@@ -10,6 +10,7 @@ import { getUserByEmail } from "./dal";
 import { registerSchema, loginSchema, forgotSchema, resetSchema } from "./schema";
 import { sendMail, welcomeEmail, welcomeBackEmail, resetEmail, topUpEmail } from "./mailer";
 import { generateTopUpPdf } from "./invoice";
+import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "@/lib/payments/limits";
 
 export interface FormState {
   ok?: boolean;
@@ -144,8 +145,8 @@ export async function topUpAction(_prev: FormState, data: FormData): Promise<For
   if (!session) return { message: "Please sign in first." };
 
   const amount = Number(data.get("amount"));
-  if (!Number.isFinite(amount) || amount <= 0 || amount > 1000) {
-    return { message: "Enter an amount between 1 and 1000." };
+  if (!Number.isFinite(amount) || amount < TOP_UP_MIN_EUR || amount > TOP_UP_MAX_EUR) {
+    return { message: `Enter an amount between €${TOP_UP_MIN_EUR} and €${TOP_UP_MAX_EUR}.` };
   }
   const cents = Math.round(amount * 100);
 

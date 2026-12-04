@@ -17,6 +17,7 @@ import {
 import { createPaymentInvoice } from "@/lib/payments/corefy/client";
 import { logCorefyEvent } from "@/lib/payments/corefy/logger";
 import { getCurrentUser } from "@/lib/auth/dal";
+import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "@/lib/payments/limits";
 
 const checkoutCustomerSchema = z.object({
   firstName: z.string().trim().min(1, "First name is required").max(60),
@@ -147,8 +148,8 @@ export async function createWalletTopUpPayment(amountEur: number): Promise<Creat
     return { ok: false, error: "Please sign in to top up your balance." };
   }
 
-  if (!Number.isFinite(amountEur) || amountEur < 1 || amountEur > 1000) {
-    return { ok: false, error: "Please enter an amount between €1 and €1000." };
+  if (!Number.isFinite(amountEur) || amountEur < TOP_UP_MIN_EUR || amountEur > TOP_UP_MAX_EUR) {
+    return { ok: false, error: `Please enter an amount between €${TOP_UP_MIN_EUR} and €${TOP_UP_MAX_EUR}.` };
   }
 
   const amountCents = Math.round(amountEur * 100);

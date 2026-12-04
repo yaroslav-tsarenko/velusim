@@ -10,6 +10,7 @@ import { generateInvoicePdf, generateTopUpPdf } from "@/lib/auth/invoice";
 import { sendMail, invoiceEmail } from "@/lib/auth/mailer";
 import { logCorefyEvent } from "./corefy/logger";
 import type { CorefyStatus } from "./corefy/types";
+import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "./limits";
 
 export interface CustomerSnapshot {
   firstName: string;
@@ -103,7 +104,11 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
   let planDays: number;
 
   if (params.planId === "wallet-topup") {
-    if (!params.amountCents || params.amountCents <= 0) {
+    if (
+      !params.amountCents ||
+      params.amountCents < TOP_UP_MIN_EUR * 100 ||
+      params.amountCents > TOP_UP_MAX_EUR * 100
+    ) {
       throw new Error("Invalid top-up amount");
     }
     amountCents = Math.round(params.amountCents);

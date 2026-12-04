@@ -8,6 +8,7 @@ import { StampBadge } from "@/components/ui/StampBadge";
 import { QrCode } from "@/components/checkout/QrCode";
 import { logoutAction } from "@/lib/auth/actions";
 import { createWalletTopUpPayment } from "@/app/checkout/actions";
+import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "@/lib/payments/limits";
 import type { User, Transaction, EsimRecord } from "@/lib/auth/types";
 import { usePreferences } from "@/components/providers/Preferences";
 import { Bolt } from "@/components/ui/icons";
@@ -83,8 +84,8 @@ function WalletPanel({ user, transactions }: { user: User; transactions: Transac
   const [error, setError] = useState<string | null>(null);
 
   async function handleTopUp(amount: number) {
-    if (!amount || amount < 1 || isNaN(amount)) {
-      setError("Please enter a valid amount (minimum €1).");
+    if (!Number.isFinite(amount) || amount < TOP_UP_MIN_EUR || amount > TOP_UP_MAX_EUR) {
+      setError(`Please enter an amount between €${TOP_UP_MIN_EUR} and €${TOP_UP_MAX_EUR}.`);
       return;
     }
     setError(null);
@@ -145,12 +146,12 @@ function WalletPanel({ user, transactions }: { user: User; transactions: Transac
             <input
               type="number"
               name="amount"
-              min={1}
-              max={1000}
+              min={TOP_UP_MIN_EUR}
+              max={TOP_UP_MAX_EUR}
               step="0.01"
               value={customAmount}
               onChange={(e) => setCustomAmount(e.target.value)}
-              placeholder="Custom EUR amount"
+              placeholder={`Custom amount, min €${TOP_UP_MIN_EUR}`}
               disabled={pending}
               className="w-full rounded-xl glass px-4 py-3 text-sm text-ink placeholder:text-ink-muted focus:outline-none focus-visible:outline-2 focus-visible:outline-emerald disabled:opacity-50"
             />
