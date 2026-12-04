@@ -1,10 +1,14 @@
 import "server-only";
 import nodemailer, { type Transporter } from "nodemailer";
+import QRCode from "qrcode";
 import { site } from "@/lib/site";
 
 interface Attachment {
   filename: string;
   content: Uint8Array;
+  /** Set to show the attachment inline in the HTML body via <img src="cid:..."> */
+  cid?: string;
+  contentType?: string;
 }
 
 interface Mail {
@@ -63,6 +67,8 @@ export async function sendMail(mail: Mail): Promise<void> {
       attachments: mail.attachments?.map((a) => ({
         filename: a.filename,
         content: Buffer.from(a.content),
+        ...(a.cid ? { cid: a.cid } : {}),
+        ...(a.contentType ? { contentType: a.contentType } : {}),
       })),
     });
   } catch (err) {
@@ -107,9 +113,80 @@ interface InvoiceEmailData {
   priceCents: number;
   /** Multi-item orders: one entry per plan line. */
   lines?: { title: string; dataLabel: string; days: number; quantity: number }[];
+  /** Issued eSIMs: their QR codes and activation details go into the email. */
+  esims?: EsimForMail[];
 }
 
+export interface EsimForMail {
+  title: string;
+  dataLabel: string;
+  days: number;
+  activationCode: string;
+  smdpAddress: string;
+}
+
+const PDF_NOTE = "<p>A PDF invoice is attached to this email.</p>";
+
+/** Invoice email; when eSIMs are given, adds their QR codes and manual install details. */
 export function invoiceEmail(data: InvoiceEmailData): Pick<Mail, "subject" | "html" | "text"> {
+  const body = invoiceBody(data);
+  if (!data.esims?.length) return body;
+  const { html, text } = esimSection(data.esims);
+  const intro = (s: string) =>
+    s.replace(/ready to install from your account\./, "ready to install: scan the QR code below, or find it any time in your account.");
+  return {
+    subject: body.subject,
+    html: intro(body.html).replace(PDF_NOTE, `${html}${PDF_NOTE}`),
+    text: intro(body.text).replace("A PDF invoice is attached to this email.", `${text}\n\nA PDF invoice is attached to this email.`),
+  };
+}
+
+/**
+ * Inline QR images for the eSIMs in an invoice email. Pass these as attachments
+ * of the same mail; the HTML references them by cid.
+ */
+export async function esimQrAttachments(esims: EsimForMail[]): Promise<Attachment[]> {
+  return Promise.all(
+    esims.map(async (e, i) => ({
+      filename: `esim-${i + 1}-qr.png`,
+      content: new Uint8Array(
+        await QRCode.toBuffer(e.activationCode, {
+          margin: 2,
+          width: 360,
+          errorCorrectionLevel: "M",
+          color: { dark: "#152238", light: "#ffffff" },
+        }),
+      ),
+      cid: esimQrCid(i),
+      contentType: "image/png",
+    })),
+  );
+}
+
+function esimQrCid(i: number): string {
+  return `esim-qr-${i + 1}@velusim`;
+}
+
+function esimSection(esims: EsimForMail[]): { html: string; text: string } {
+  const many = esims.length > 1;
+  const blocks = esims
+    .map((e, i) => {
+      const heading = `${many ? `eSIM ${i + 1} of ${esims.length}: ` : ""}${e.title} · ${e.dataLabel} · ${e.days} days`;
+      return `<div style="margin:16px 0;padding:16px;border:1px solid #e3e0d8;border-radius:12px"><p style="margin:0 0 8px;font-weight:bold">${escapeHtml(heading)}</p><img src="cid:${esimQrCid(i)}" width="180" height="180" alt="eSIM QR code" style="display:block;width:180px;height:180px"/><p style="margin:12px 0 2px;color:#697;font-size:12px">SM-DP+ address</p><p style="margin:0;font-family:monospace;font-size:13px">${escapeHtml(e.smdpAddress)}</p><p style="margin:10px 0 2px;color:#697;font-size:12px">Activation code</p><p style="margin:0;font-family:monospace;font-size:13px;word-break:break-all">${escapeHtml(e.activationCode)}</p></div>`;
+    })
+    .join("");
+  const html = `<h3 style="margin:24px 0 4px">Install your eSIM${many ? "s" : ""}</h3><p style="margin:0">On your phone go to Settings → Mobile data → Add eSIM and scan the QR code${many ? " for each eSIM" : ""}, or enter the SM-DP+ address and activation code manually. Install before you travel; the plan starts when it first connects at your destination.</p>${blocks}`;
+  const text = [
+    `Install your eSIM${many ? "s" : ""}: scan the attached QR code${many ? "s" : ""} (Settings → Mobile data → Add eSIM) or enter these details manually.`,
+    ...esims.map(
+      (e, i) =>
+        `\n${many ? `eSIM ${i + 1} of ${esims.length}: ` : ""}${e.title} · ${e.dataLabel} · ${e.days} days\nSM-DP+ address: ${e.smdpAddress}\nActivation code: ${e.activationCode}`,
+    ),
+  ].join("\n");
+  return { html, text };
+}
+
+function invoiceBody(data: InvoiceEmailData): Pick<Mail, "subject" | "html" | "text"> {
   if (data.lines && data.lines.reduce((n, l) => n + l.quantity, 0) > 1) return multiInvoiceEmail(data, data.lines);
   const price = `€${(data.priceCents / 100).toFixed(2)}`;
   const hi = data.firstName ? `Hi ${data.firstName},` : "Hi there,";

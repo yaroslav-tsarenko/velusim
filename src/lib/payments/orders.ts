@@ -7,7 +7,7 @@ import { resolvePlanSummary } from "@/lib/data/summary";
 import { getPlan } from "@/lib/data/plans";
 import { createOrder as issueEsimOrder, type OrderResult } from "@/lib/api/client";
 import { generateInvoicePdf, generateTopUpPdf } from "@/lib/auth/invoice";
-import { sendMail, invoiceEmail } from "@/lib/auth/mailer";
+import { sendMail, invoiceEmail, esimQrAttachments } from "@/lib/auth/mailer";
 import { logCorefyEvent } from "./corefy/logger";
 import type { CorefyStatus } from "./corefy/types";
 import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR, CARD_PAYMENT_MIN_EUR } from "./limits";
@@ -655,8 +655,12 @@ async function deliverInvoiceMail(order: LocalOrder): Promise<void> {
         days: order.planDays,
         priceCents: order.amountCents,
         lines: order.items,
+        esims: order.esims,
       }),
-      attachments: [{ filename: `invoice-${order.transactionRef}.pdf`, content: pdfBytes }],
+      attachments: [
+        { filename: `invoice-${order.transactionRef}.pdf`, content: pdfBytes },
+        ...(await esimQrAttachments(order.esims)),
+      ],
     });
   } catch (err) {
     console.error("[orders] Invoice email could not be sent (non-fatal):", err);

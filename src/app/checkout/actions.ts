@@ -4,7 +4,7 @@ import { z } from "zod";
 import { sql, ensureSchema, hasDatabase } from "@/lib/auth/db";
 import { readSession } from "@/lib/auth/session";
 import { createOrder as issueEsimOrder, type OrderResult } from "@/lib/api/client";
-import { sendMail, invoiceEmail } from "@/lib/auth/mailer";
+import { sendMail, invoiceEmail, esimQrAttachments } from "@/lib/auth/mailer";
 import { generateInvoicePdf } from "@/lib/auth/invoice";
 import { getPlan } from "@/lib/data/plans";
 import {
@@ -363,8 +363,9 @@ async function recordBalancePurchase(args: {
         days: first.days,
         priceCents: chargedCents,
         lines,
+        esims,
       }),
-      attachments: [{ filename: `invoice-${ref}.pdf`, content: pdf }],
+      attachments: [{ filename: `invoice-${ref}.pdf`, content: pdf }, ...(await esimQrAttachments(esims))],
     });
   } catch (err) {
     console.error("[checkout] Balance purchase invoice email failed:", err);
