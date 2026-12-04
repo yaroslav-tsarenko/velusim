@@ -17,7 +17,7 @@ import {
 import { createPaymentInvoice } from "@/lib/payments/corefy/client";
 import { logCorefyEvent } from "@/lib/payments/corefy/logger";
 import { getCurrentUser } from "@/lib/auth/dal";
-import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "@/lib/payments/limits";
+import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR, CARD_PAYMENT_MIN_EUR } from "@/lib/payments/limits";
 
 const checkoutCustomerSchema = z.object({
   firstName: z.string().trim().min(1, "First name is required").max(60),
@@ -65,6 +65,12 @@ export async function createCorefyPayment(
   const summary = resolvePlanSummary(planId);
   if (!summary) {
     return { ok: false, error: "Plan not found." };
+  }
+  if (summary.price < CARD_PAYMENT_MIN_EUR) {
+    return {
+      ok: false,
+      error: `Card payments start at €${CARD_PAYMENT_MIN_EUR}. Top up your balance and pay for this plan from it.`,
+    };
   }
 
   // Session user if authenticated

@@ -10,7 +10,7 @@ import { generateInvoicePdf, generateTopUpPdf } from "@/lib/auth/invoice";
 import { sendMail, invoiceEmail } from "@/lib/auth/mailer";
 import { logCorefyEvent } from "./corefy/logger";
 import type { CorefyStatus } from "./corefy/types";
-import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "./limits";
+import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR, CARD_PAYMENT_MIN_EUR } from "./limits";
 
 export interface CustomerSnapshot {
   firstName: string;
@@ -121,6 +121,9 @@ export async function createLocalOrder(params: CreateOrderParams): Promise<Local
       throw new Error(`Invalid plan: ${params.planId}`);
     }
     amountCents = Math.round(summary.price * 100);
+    if (amountCents < CARD_PAYMENT_MIN_EUR * 100) {
+      throw new Error(`Card payments start at €${CARD_PAYMENT_MIN_EUR}`);
+    }
     planTitle = summary.title;
     planData = summary.data;
     planDays = summary.days;

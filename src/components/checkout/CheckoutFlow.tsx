@@ -14,6 +14,7 @@ import { Pulse, Check, Bolt, ArrowRight, Shield } from "@/components/ui/icons";
 import { site } from "@/lib/site";
 import { cn, formatCents } from "@/lib/utils";
 import { addressCountries } from "@/lib/auth/countries";
+import { CARD_PAYMENT_MIN_EUR } from "@/lib/payments/limits";
 
 type Stage = "form" | "redirecting" | "done";
 type Method = "card" | "balance";
@@ -32,8 +33,15 @@ export interface CheckoutAccount {
 
 export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: CheckoutAccount | null }) {
   const { currency } = usePreferences();
+  const priceCents = Math.round(plan.price * 100);
+  const balanceCents = account?.balanceCents ?? 0;
+  const canPayFromBalance = !!account && balanceCents >= priceCents;
+  // The card processor has a minimum charge; cheaper plans can only be paid from balance.
+  const canPayByCard = priceCents >= CARD_PAYMENT_MIN_EUR * 100;
+
   const [stage, setStage] = useState<Stage>("form");
-  const [method, setMethod] = useState<Method>("card");
+  const [method, setMethod] = useState<Method>(canPayByCard || !canPayFromBalance ? "card" : "balance");
+  const canPay = method === "balance" ? canPayFromBalance : canPayByCard;
 
   // Customer snapshot fields
   const [firstName, setFirstName] = useState(account?.firstName ?? "");
@@ -50,13 +58,10 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const priceCents = Math.round(plan.price * 100);
-  const balanceCents = account?.balanceCents ?? 0;
-  const canPayFromBalance = !!account && balanceCents >= priceCents;
-
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (!canPay) return;
 
     if (method === "balance") {
       setStage("redirecting");
@@ -119,7 +124,11 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
         {account ? (
           <div className="mt-6" role="radiogroup" aria-label="Payment method">
             <div className="grid grid-cols-2 gap-2">
-              <MethodTab active={method === "card"} onClick={() => setMethod("card")}>
+              <MethodTab
+                active={method === "card"}
+                disabled={!canPayByCard}
+                onClick={() => canPayByCard && setMethod("card")}
+              >
                 Card (HPP)
               </MethodTab>
               <MethodTab
@@ -136,6 +145,23 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
               </p>
             ) : null}
           </div>
+        ) : null}
+
+        {!canPayByCard ? (
+          <p className="mt-4 rounded-xl border border-emerald/40 bg-emerald/10 px-4 py-3 text-sm text-emerald">
+            Card payments start at €{CARD_PAYMENT_MIN_EUR}. Plans under €{CARD_PAYMENT_MIN_EUR} are paid from your
+            balance:{" "}
+            {account ? (
+              <Link href="/account" className="font-medium underline">top up your balance</Link>
+            ) : (
+              <>
+                <Link href="/login" className="font-medium underline">sign in</Link> or{" "}
+                <Link href="/register" className="font-medium underline">create an account</Link> and top up your
+                balance
+              </>
+            )}
+            , then come back to pay.
+          </p>
         ) : null}
 
         {method === "balance" && account ? (
@@ -294,7 +320,7 @@ export function CheckoutFlow({ plan, account }: { plan: PlanSummary; account?: C
 
         <button
           type="submit"
-          disabled={stage === "redirecting" || !agreed}
+          disabled={stage === "redirecting" || !agreed || !canPay}
           className="mt-4 inline-flex h-14 w-full items-center justify-center gap-2 rounded-full bg-aurora text-base font-medium text-on-aurora shadow-aurora transition-[filter,transform] duration-[var(--dur-base)] hover:brightness-[1.06] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {stage === "redirecting" ? (
