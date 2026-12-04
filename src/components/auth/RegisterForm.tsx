@@ -1,24 +1,113 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { z } from "zod";
 import { registerAction, type FormState } from "@/lib/auth/actions";
 import { addressCountries } from "@/lib/auth/countries";
+import { registerFields, passwordsMismatch } from "@/lib/auth/schema";
 import { Field, FieldError, authInputClass, authLabelClass } from "./AuthField";
 import { ArrowRight } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 
+type Errors = Record<string, string[]>;
+
 const steps = ["Account", "About you", "Address"] as const;
+
+/** Which inputs live on which step, in on-screen order. */
+const stepFields = [
+  ["email", "password", "confirmPassword"],
+  ["firstName", "lastName", "phone", "dob"],
+  ["street", "city", "postalCode", "country", "terms"],
+] as const;
+
+function firstErrorStep(errors: Errors): number {
+  return stepFields.findIndex((fields) => fields.some((f) => errors[f]?.length));
+}
+
+function firstErrorField(errors: Errors): string | undefined {
+  return stepFields.flat().find((f) => errors[f]?.length);
+}
+
+/** Validates only the fields of one step, so "Continue" can stop on bad input. */
+function validateStep(index: number, data: FormData): Errors {
+  const fields = stepFields[index];
+  const mask = Object.fromEntries(fields.map((f) => [f, true])) as Partial<Record<keyof typeof registerFields.shape, true>>;
+  const values = Object.fromEntries(fields.map((f) => [f, data.get(f) ?? ""]));
+  const parsed = registerFields.pick(mask).safeParse(values);
+  const errors: Errors = parsed.success ? {} : ({ ...z.flattenError(parsed.error).fieldErrors } as Errors);
+  if (index === 0 && !errors.password && data.get("password") !== data.get("confirmPassword")) {
+    errors.confirmPassword = [passwordsMismatch];
+  }
+  return errors;
+}
 
 export function RegisterForm() {
   const [state, formAction, pending] = useActionState<FormState, FormData>(registerAction, {});
   const [step, setStep] = useState(0);
   const [terms, setTerms] = useState(false);
+  const [errors, setErrors] = useState<Errors>({});
+  const [seenState, setSeenState] = useState(state);
+  const formRef = useRef<HTMLFormElement>(null);
   const v = state.values ?? {};
-  const e = state.errors ?? {};
+  const e = errors;
+
+  // A new server response: show its errors and jump to the first step that has one.
+  if (state !== seenState) {
+    setSeenState(state);
+    const serverErrors = state.errors ?? {};
+    setErrors(serverErrors);
+    const target = firstErrorStep(serverErrors);
+    if (target !== -1) setStep(target);
+  }
+
+  // Once that step is visible, put the cursor in the first invalid field.
+  useEffect(() => {
+    const name = firstErrorField(state.errors ?? {});
+    const el = name ? formRef.current?.elements.namedItem(name) : null;
+    if (el instanceof HTMLElement) el.focus();
+  }, [state]);
+
+  function goTo(next: number) {
+    const form = formRef.current;
+    if (!form) return;
+    const data = new FormData(form);
+    // Re-check every step being left behind; stop at the first one that is invalid.
+    for (let i = step; i < next; i++) {
+      const stepErrors = validateStep(i, data);
+      const cleared = Object.fromEntries(
+        Object.entries(errors).filter(([k]) => !(stepFields[i] as readonly string[]).includes(k)),
+      );
+      setErrors({ ...cleared, ...stepErrors });
+      if (Object.keys(stepErrors).length) {
+        setStep(i);
+        const el = form.elements.namedItem(firstErrorField(stepErrors) ?? "");
+        if (el instanceof HTMLElement) requestAnimationFrame(() => el.focus());
+        return;
+      }
+    }
+    setStep(next);
+  }
+
+  function handleSubmit(ev: React.FormEvent<HTMLFormElement>) {
+    // Submitting through startTransition (not the form's `action`) skips React's
+    // automatic form reset, which would wipe the password fields on a failed attempt.
+    ev.preventDefault();
+    const data = new FormData(ev.currentTarget);
+    const all: Errors = {};
+    for (let i = 0; i < steps.length; i++) Object.assign(all, validateStep(i, data));
+    if (Object.keys(all).length) {
+      setErrors(all);
+      setStep(firstErrorStep(all));
+      const el = ev.currentTarget.elements.namedItem(firstErrorField(all) ?? "");
+      if (el instanceof HTMLElement) requestAnimationFrame(() => el.focus());
+      return;
+    }
+    startTransition(() => formAction(data));
+  }
 
   return (
-    <form action={formAction} className="space-y-5">
+    <form ref={formRef} action={formAction} onSubmit={handleSubmit} noValidate className="space-y-5">
       <ol className="flex items-center gap-2 font-mono text-[0.62rem] uppercase tracking-widest">
         {steps.map((label, i) => (
           <li key={label} className="flex items-center gap-2">
@@ -95,7 +184,7 @@ export function RegisterForm() {
         {step > 0 ? (
           <button
             type="button"
-            onClick={() => setStep((s) => s - 1)}
+            onClick={() => setStep(step - 1)}
             className="inline-flex h-12 items-center justify-center rounded-full border border-hairline px-5 text-sm font-medium text-ink transition-colors hover:border-hairline-strong"
           >
             Back
@@ -105,7 +194,7 @@ export function RegisterForm() {
         {step < steps.length - 1 ? (
           <button
             type="button"
-            onClick={() => setStep((s) => s + 1)}
+            onClick={() => goTo(step + 1)}
             className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-aurora font-medium text-on-aurora transition-[filter,transform] duration-[var(--dur-base)] hover:brightness-[1.06] active:scale-[0.98]"
           >
             Continue <ArrowRight className="size-4" />
