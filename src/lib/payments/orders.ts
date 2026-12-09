@@ -482,10 +482,11 @@ export async function processOrderPayment(
       }
     }
 
-    // Generate and send branded PDF invoice by email (isolated best-effort, per spec section 8)
-    deliverInvoiceMail({ ...order, esims: issued }).catch((err) => {
-      console.error("[orders] Invoice email delivery failed:", err);
-    });
+    // Generate and send branded PDF invoice by email (best-effort, per spec section 8).
+    // Awaited on purpose: on serverless the function is frozen once the webhook
+    // responds, so a fire-and-forget send is often never delivered.
+    // deliverInvoiceMail never throws.
+    await deliverInvoiceMail({ ...order, esims: issued });
 
     logCorefyEvent({
       level: "info",

@@ -45,7 +45,8 @@ function getTransporter(): Transporter | null {
  * otherwise logs to the server console so local development works without a
  * mail server.
  */
-export async function sendMail(mail: Mail): Promise<void> {
+/** Resolves true when SMTP accepted the message (or it was logged in dev), false on failure. */
+export async function sendMail(mail: Mail): Promise<boolean> {
   const tx = getTransporter();
   const from = process.env.MAIL_FROM ?? `Velusim <${process.env.SMTP_USER ?? "info@velusimesim.com"}>`;
 
@@ -54,7 +55,7 @@ export async function sendMail(mail: Mail): Promise<void> {
       ? `\n[mail:dev] Attachments: ${mail.attachments.map((a) => `${a.filename} (${a.content.byteLength} bytes)`).join(", ")}`
       : "";
     console.info(`\n[mail:dev] To: ${mail.to}\n[mail:dev] Subject: ${mail.subject}\n${mail.text}${files}\n`);
-    return;
+    return true;
   }
 
   try {
@@ -71,8 +72,10 @@ export async function sendMail(mail: Mail): Promise<void> {
         ...(a.contentType ? { contentType: a.contentType } : {}),
       })),
     });
+    return true;
   } catch (err) {
     console.error("[mail] SMTP send failed:", err);
+    return false;
   }
 }
 
