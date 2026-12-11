@@ -1,4 +1,5 @@
 import type { Country, RegionId } from "@/lib/types";
+import { YESIM_COUNTRIES, retailPrice } from "@/lib/data/pricing";
 
 /**
  * Country catalogue. Each entry is a compact seed; the exported `countries`
@@ -186,7 +187,23 @@ function coord(lat: number, lon: number): string {
   return `${la} · ${lo}`;
 }
 
-export const countries: Country[] = SEED.map((s) => ({
+/**
+ * Only destinations Yesim actually covers are sold. `fromPrice` is the cheapest
+ * real plan's retail price; `seed.price` is the base of the price curve.
+ */
+const covered = SEED.filter((s) => YESIM_COUNTRIES[s.slug]?.plans.length);
+const baseBySlug = new Map(covered.map((s) => [s.slug, s.price]));
+
+/** Base of the country's price curve (see retailPrice). */
+export function basePriceOf(slug: string): number {
+  return baseBySlug.get(slug) ?? 0;
+}
+
+function cheapestPlan(s: Seed): number {
+  return Math.min(...YESIM_COUNTRIES[s.slug].plans.map(([, gb, days, min]) => retailPrice(s.price, gb, days, min)));
+}
+
+export const countries: Country[] = covered.map((s) => ({
   slug: s.slug,
   name: s.name,
   iso3: s.iso3,
@@ -198,7 +215,7 @@ export const countries: Country[] = SEED.map((s) => ({
   speeds: s.g5 ? ["4G", "5G"] : ["4G"],
   popular: s.pop,
   bestseller: s.best,
-  fromPrice: s.price,
+  fromPrice: cheapestPlan(s),
 }));
 
 const bySlug = new Map(countries.map((c) => [c.slug, c]));

@@ -46,6 +46,8 @@ export interface Plan {
   network: string;
   speed: "4G" | "5G";
   badge?: "BESTSELLER" | "NEW" | "UNLIMITED";
+  /** The Yesim partner plan this storefront plan is fulfilled with. */
+  yesimPlanId: string;
 }
 
 export interface Device {

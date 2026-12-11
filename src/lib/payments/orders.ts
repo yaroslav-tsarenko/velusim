@@ -8,6 +8,7 @@ import { getPlan } from "@/lib/data/plans";
 import { createOrder as issueEsimOrder, type OrderResult } from "@/lib/api/client";
 import { generateInvoicePdf, generateTopUpPdf } from "@/lib/auth/invoice";
 import { sendMail, invoiceEmail, esimQrAttachments } from "@/lib/auth/mailer";
+import { site } from "@/lib/site";
 import { logCorefyEvent } from "./corefy/logger";
 import type { CorefyStatus } from "./corefy/types";
 import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR, CARD_PAYMENT_MIN_EUR } from "./limits";
@@ -408,8 +409,14 @@ export async function processOrderPayment(
   // 1. "processed" -> confirm payment and issue eSIM (or credit wallet) once.
   if (status === "processed") {
     if (order.status === "processed" && order.completedAt) {
-      // Idempotency: Already processed, do not issue eSIM or send mail again
-      return order;
+      // Idempotency: already processed. Only retry units whose eSIM failed to
+      // issue earlier (e.g. Yesim was down); never re-issue or re-mail otherwise.
+      const missing = order.planId !== "wallet-topup" && order.esims.length < expandUnits(order.items).length;
+      if (!missing) return order;
+      const before = order.esims.length;
+      const esims = await issueOrderEsims(order);
+      if (esims.length > before) await deliverInvoiceMail({ ...order, esims });
+      return getOrderByRef(transactionRef);
     }
 
     const isWalletTopUp = order.planId === "wallet-topup";
@@ -755,6 +762,7 @@ async function issueOrderEsims(order: LocalOrder): Promise<IssuedEsim[]> {
   const units = expandUnits(order.items);
   const existing = new Map(order.esims.map((e) => [e.esimRef, e]));
   const issued: IssuedEsim[] = [];
+  const failures: { esimRef: string; planId: string; error: string }[] = [];
 
   for (const [i, item] of units.entries()) {
     const esimRef = units.length === 1 ? ref : `${ref}-${i + 1}`;
@@ -766,11 +774,13 @@ async function issueOrderEsims(order: LocalOrder): Promise<IssuedEsim[]> {
 
     let result: OrderResult;
     try {
-      result = await issueEsimOrder(item.planId, order.customer.email);
+      result = await issueEsimOrder(item.planId, esimRef);
     } catch (err) {
+      // Never hand out a placeholder: the unit stays unissued and the team is
+      // alerted, so it can be re-issued (a repeated webhook retries it too).
       console.error("[orders] Failed to issue eSIM for order", esimRef, err);
-      const fallbackCode = `LPA:1$smdp.velusim.io$${item.planId.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${i + 1}`;
-      result = { orderId: esimRef, qrCode: fallbackCode, activationCode: fallbackCode, smdpAddress: "smdp.velusim.io" };
+      failures.push({ esimRef, planId: item.planId, error: (err as Error).message });
+      continue;
     }
 
     const esim: IssuedEsim = {
@@ -790,21 +800,33 @@ async function issueOrderEsims(order: LocalOrder): Promise<IssuedEsim[]> {
           INSERT INTO esims (
             user_id, order_ref, parent_ref, email, plan_id, country_slug,
             title, flag, data_label, days, price_cents,
-            activation_code, smdp_address
+            activation_code, smdp_address, iccid
           )
           VALUES (
             ${order.userId}, ${esimRef}, ${ref}, ${order.customer.email},
             ${item.planId}, ${getPlan(item.planId)?.countrySlug ?? null}, ${item.title},
             ${item.flag}, ${item.dataLabel}, ${item.days},
-            ${item.unitPriceCents}, ${esim.activationCode}, ${esim.smdpAddress}
+            ${item.unitPriceCents}, ${esim.activationCode}, ${esim.smdpAddress}, ${result.iccid}
           )
           ON CONFLICT (order_ref) DO NOTHING
         `;
       } catch (err) {
-        console.error("[orders] Failed to persist eSIM DB record:", err);
+        console.error("[orders] Failed to persist eSIM DB record:", esimRef, result.iccid, err);
       }
     }
     issued.push(esim);
   }
+  if (failures.length) await alertIssuanceFailure(order, failures);
   return issued;
+}
+
+/** Emails the team when a paid order could not get its eSIM(s) from Yesim. */
+async function alertIssuanceFailure(order: LocalOrder, failures: { esimRef: string; planId: string; error: string }[]) {
+  const lines = failures.map((f) => `${f.esimRef} · ${f.planId} · ${f.error}`).join("\n");
+  await sendMail({
+    to: site.supportEmail,
+    subject: `[Velusim] eSIM NOT issued for paid order ${order.transactionRef}`,
+    text: `Yesim could not issue ${failures.length} eSIM(s) for a paid order.\n\nOrder: ${order.transactionRef}\nCustomer: ${order.customer.email}\n\n${lines}\n\nCheck the Yesim balance (core.yesim.biz) and re-issue.`,
+    html: `<p>Yesim could not issue <strong>${failures.length}</strong> eSIM(s) for a paid order.</p><p>Order: ${order.transactionRef}<br/>Customer: ${order.customer.email}</p><pre>${lines.replace(/</g, "&lt;")}</pre><p>Check the Yesim balance (core.yesim.biz) and re-issue.</p>`,
+  });
 }

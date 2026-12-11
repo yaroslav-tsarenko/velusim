@@ -15,6 +15,11 @@ export interface DeliveredEsim {
 }
 
 /** QR code, SM-DP+ address and activation code for one issued eSIM. */
+/** `LPA:1$smdp.io$K2-ABC` → `K2-ABC`: what a phone asks for on manual install. */
+function manualCode(activationCode: string): string {
+  return activationCode.startsWith("LPA:") ? (activationCode.split("$")[2] ?? activationCode) : activationCode;
+}
+
 export function EsimDeliveryCard({
   esim,
   index,
@@ -52,11 +57,11 @@ export function EsimDeliveryCard({
         <div className="mt-4 space-y-1.5 rounded-field bg-surface p-4 font-mono text-xs text-ink">
           <p className="flex justify-between gap-2">
             <span className="text-ink-muted">SM-DP+</span>
-            <span>{esim.smdpAddress || "smdp.velusim.io"}</span>
+            <span>{esim.smdpAddress}</span>
           </p>
           <p className="flex flex-col gap-1">
             <span className="text-ink-muted">Activation code</span>
-            <span className="break-all">{esim.activationCode}</span>
+            <span className="break-all">{manualCode(esim.activationCode)}</span>
           </p>
         </div>
 
@@ -64,7 +69,7 @@ export function EsimDeliveryCard({
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard?.writeText(esim.activationCode);
+              navigator.clipboard?.writeText(manualCode(esim.activationCode));
               setCopied(true);
               setTimeout(() => setCopied(false), 1800);
             }}

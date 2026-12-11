@@ -1,29 +1,19 @@
 import type { Country, Plan } from "@/lib/types";
-import { getCountry } from "@/lib/data/countries";
+import { getCountry, basePriceOf } from "@/lib/data/countries";
+import yesim from "@/lib/data/yesim-plans.json";
+import { YESIM_COUNTRIES as SNAPSHOT, retailPrice } from "@/lib/data/pricing";
 
 /**
- * Plans are generated deterministically from each country's base price so the
- * catalogue stays consistent without a backend. Swap this module for the Yesim
- * API client (see src/lib/api/client.ts) when live data is wired in.
+ * Plans come from the Yesim partner catalogue snapshot
+ * (src/lib/data/yesim-plans.json, refreshed with `scripts/sync-yesim-plans.mjs`).
+ * Every plan listed here maps 1:1 to a real Yesim plan id, so what the customer
+ * buys (data and validity) is exactly what Yesim issues.
+ *
+ * Prices follow `retailPrice` (src/lib/data/pricing.ts), so no plan sells at a loss.
  */
-const TEMPLATES: Array<Omit<Plan, "id" | "countrySlug" | "network" | "speed" | "price">> = [
-  { dataGb: 1, validityDays: 7 },
-  { dataGb: 3, validityDays: 30, badge: "BESTSELLER" },
-  { dataGb: 5, validityDays: 30 },
-  { dataGb: 10, validityDays: 30 },
-  { dataGb: 20, validityDays: 30 },
-  { dataGb: null, unlimited: true, validityDays: 10, badge: "UNLIMITED" },
-];
-
-function priceFor(base: number, template: (typeof TEMPLATES)[number]): number {
-  if (template.unlimited) return round(base * 6.2);
-  const gb = template.dataGb ?? 1;
-  const dayFactor = template.validityDays >= 30 ? 1.15 : 1;
-  return round(base + base * 0.62 * (gb - 1) * dayFactor);
-}
-
-function round(n: number): number {
-  return Math.round(n * 100) / 100;
+/** True when Yesim sells plans for this country (ISO alpha-2, lowercase). */
+export function hasYesimCoverage(slug: string): boolean {
+  return Boolean(SNAPSHOT[slug]?.plans.length);
 }
 
 export function plansFor(slug: string): Plan[] {
@@ -33,18 +23,33 @@ export function plansFor(slug: string): Plan[] {
 }
 
 function buildPlans(country: Country): Plan[] {
+  const entry = SNAPSHOT[country.slug];
+  if (!entry) return [];
   const speed = country.speeds.includes("5G") ? "5G" : "4G";
-  return TEMPLATES.map((t, i) => ({
-    id: `${country.slug}-${t.unlimited ? "unl" : t.dataGb}-${t.validityDays}`,
-    countrySlug: country.slug,
-    dataGb: t.dataGb,
-    unlimited: t.unlimited,
-    validityDays: t.validityDays,
-    network: country.networks[0],
-    speed,
-    price: priceFor(country.fromPrice, t),
-    badge: i === 1 && country.bestseller ? "BESTSELLER" : t.badge,
-  }));
+  const network = entry.ops[0] ?? country.networks[0];
+  let unlimitedBadged = false;
+
+  return entry.plans.map(([yesimPlanId, dataGb, days, minPrice]) => {
+    const unlimited = dataGb === null;
+    let badge: Plan["badge"];
+    if (!unlimited && dataGb === 3) badge = "BESTSELLER";
+    if (unlimited && !unlimitedBadged) {
+      badge = "UNLIMITED";
+      unlimitedBadged = true;
+    }
+    return {
+      id: `${country.slug}-${unlimited ? "unl" : dataGb}-${days}`,
+      countrySlug: country.slug,
+      dataGb,
+      unlimited: unlimited || undefined,
+      validityDays: days,
+      network,
+      speed,
+      price: retailPrice(basePriceOf(country.slug), dataGb, days, minPrice),
+      badge,
+      yesimPlanId,
+    };
+  });
 }
 
 export function getPlan(id: string): Plan | undefined {
@@ -55,4 +60,32 @@ export function getPlan(id: string): Plan | undefined {
 export function formatData(plan: Pick<Plan, "dataGb" | "unlimited">): string {
   if (plan.unlimited) return "Unlimited";
   return `${plan.dataGb} GB`;
+}
+
+export interface GlobalPlan {
+  id: string;
+  dataGb: number;
+  days: number;
+  price: number;
+  countries: number;
+  yesimPlanId: string;
+}
+
+/** Yesim "Global Package" plans (one eSIM, ~120 countries). */
+export const globalPlans: GlobalPlan[] = yesim.global.map((g) => ({
+  id: `global-${g.dataGb}-${g.days}`,
+  dataGb: Number(g.dataGb),
+  days: g.days,
+  price: g.price,
+  countries: g.countries,
+  yesimPlanId: g.id,
+}));
+
+export function getGlobalPlan(id: string): GlobalPlan | undefined {
+  return globalPlans.find((g) => g.id === id);
+}
+
+/** Yesim plan id for any sellable plan id (country or global). */
+export function yesimPlanIdFor(planId: string): string | undefined {
+  return planId.startsWith("global-") ? getGlobalPlan(planId)?.yesimPlanId : getPlan(planId)?.yesimPlanId;
 }

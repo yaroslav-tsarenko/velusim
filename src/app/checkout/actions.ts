@@ -266,7 +266,7 @@ export async function payWithBalance(items: CartLine[]): Promise<WalletPayResult
     const esimRef = units.length === 1 ? ref : `${ref}-${i + 1}`;
     let issued: OrderResult;
     try {
-      issued = await issueEsimOrder(line.plan.id, email);
+      issued = await issueEsimOrder(line.plan.id, esimRef);
     } catch (err) {
       console.error("[checkout] Balance purchase could not issue eSIM", esimRef, err);
       refundCents += line.unitCents;
@@ -285,8 +285,8 @@ export async function payWithBalance(items: CartLine[]): Promise<WalletPayResult
     esims.push(esim);
     try {
       await sql()`
-        INSERT INTO esims (user_id, order_ref, parent_ref, email, plan_id, country_slug, title, flag, data_label, days, price_cents, activation_code, smdp_address)
-        VALUES (${userId}, ${esimRef}, ${ref}, ${email}, ${line.plan.id}, ${getPlan(line.plan.id)?.countrySlug ?? null}, ${line.plan.title}, ${line.plan.flag}, ${line.plan.data}, ${line.plan.days}, ${line.unitCents}, ${esim.activationCode}, ${esim.smdpAddress})
+        INSERT INTO esims (user_id, order_ref, parent_ref, email, plan_id, country_slug, title, flag, data_label, days, price_cents, activation_code, smdp_address, iccid)
+        VALUES (${userId}, ${esimRef}, ${ref}, ${email}, ${line.plan.id}, ${getPlan(line.plan.id)?.countrySlug ?? null}, ${line.plan.title}, ${line.plan.flag}, ${line.plan.data}, ${line.plan.days}, ${line.unitCents}, ${esim.activationCode}, ${esim.smdpAddress}, ${issued.iccid})
         ON CONFLICT (order_ref) DO NOTHING
       `;
     } catch (err) {

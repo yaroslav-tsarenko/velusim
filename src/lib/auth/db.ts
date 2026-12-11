@@ -145,5 +145,7 @@ async function createSchema(): Promise<void> {
   // (REF or REF-1, REF-2, ...) and points back to the order via parent_ref.
   await db`ALTER TABLE esims ADD COLUMN IF NOT EXISTS parent_ref TEXT`;
   await db`CREATE INDEX IF NOT EXISTS esims_parent_ref_idx ON esims (parent_ref)`;
+  // Yesim ICCID of the issued eSIM (null for eSIMs issued before the Yesim integration).
+  await db`ALTER TABLE esims ADD COLUMN IF NOT EXISTS iccid TEXT`;
 }
 

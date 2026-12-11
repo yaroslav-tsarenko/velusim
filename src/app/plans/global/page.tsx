@@ -8,19 +8,24 @@ import { StampBadge } from "@/components/ui/StampBadge";
 import { Pulse, ArrowRight, Check } from "@/components/ui/icons";
 import { JsonLd } from "@/components/seo/JsonLd";
 import { breadcrumbSchema } from "@/lib/seo";
+import { globalPlans as yesimGlobalPlans } from "@/lib/data/plans";
 
 export const metadata: Metadata = {
-  title: "Global eSIM plans — one plan, 130+ countries",
-  description: "A single Velusim global eSIM that works across 130+ countries. Perfect for multi-country trips and digital nomads. Instant QR delivery.",
+  title: "Global eSIM plans — one plan, 120 countries",
+  description: "A single Velusim global eSIM that works across 120 countries. Perfect for multi-country trips and digital nomads. Instant QR delivery.",
   alternates: { canonical: "/plans/global" },
 };
 
-const globalPlans = [
-  { id: "global-1-7", data: "1 GB", days: 7, price: 9, countries: 130, badge: undefined as string | undefined },
-  { id: "global-3-30", data: "3 GB", days: 30, price: 22, countries: 130, badge: "BESTSELLER" },
-  { id: "global-10-30", data: "10 GB", days: 30, price: 45, countries: 130, badge: undefined },
-  { id: "global-unl-15", data: "Unlimited", days: 15, price: 69, countries: 130, badge: "UNLIMITED" },
-];
+const COVERAGE = Math.min(...yesimGlobalPlans.map((g) => g.countries));
+
+const globalPlans = yesimGlobalPlans.map((g, i) => ({
+  id: g.id,
+  data: `${g.dataGb} GB`,
+  days: g.days,
+  price: g.price,
+  countries: g.countries,
+  badge: i === 1 ? "BESTSELLER" : (undefined as string | undefined),
+}));
 
 export default function GlobalPlansPage() {
   const trail = [
@@ -38,7 +43,7 @@ export default function GlobalPlansPage() {
             One eSIM. The whole planet.
           </h1>
           <p className="mt-4 max-w-xl text-pretty text-ink-muted">
-            Built for multi-country trips and nomads — a single plan that follows you across 130+ countries without a single SIM swap.
+            Built for multi-country trips and nomads — a single plan that follows you across {COVERAGE} countries without a single SIM swap.
           </p>
         </Container>
       </Section>
@@ -51,7 +56,7 @@ export default function GlobalPlansPage() {
                 <div className="flex items-start justify-between p-5 pb-6">
                   <div>
                     <div className="flex items-center gap-1.5 eyebrow">
-                      <Pulse className="size-3 text-emerald" /> GLOBAL · {p.countries}+
+                      <Pulse className="size-3 text-emerald" /> GLOBAL · {p.countries}
                     </div>
                     <h2 className="mt-1 font-display text-2xl text-ink">{p.data}</h2>
                   </div>
@@ -61,7 +66,7 @@ export default function GlobalPlansPage() {
                 <div className="flex flex-1 flex-col p-5 pt-6">
                   <dl className="space-y-2 font-mono text-sm">
                     <div className="flex justify-between"><dt className="text-ink-muted">Validity</dt><dd className="text-ink">{p.days} days</dd></div>
-                    <div className="flex justify-between"><dt className="text-ink-muted">Coverage</dt><dd className="text-ink">{p.countries}+ countries</dd></div>
+                    <div className="flex justify-between"><dt className="text-ink-muted">Coverage</dt><dd className="text-ink">{p.countries} countries</dd></div>
                     <div className="flex justify-between"><dt className="text-ink-muted">Speed</dt><dd className="text-ink">4G/5G</dd></div>
                   </dl>
                   <div className="mt-4">
@@ -80,7 +85,7 @@ export default function GlobalPlansPage() {
           </div>
 
           <ul className="mt-10 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-ink-muted">
-            {["Works in 130+ countries", "Keep your home number", "Top up anytime", "Instant QR delivery"].map((f) => (
+            {[`Works in ${COVERAGE} countries`, "Keep your home number", "Top up anytime", "Instant QR delivery"].map((f) => (
               <li key={f} className="inline-flex items-center gap-1.5"><Check className="size-4 text-emerald" /> {f}</li>
             ))}
           </ul>

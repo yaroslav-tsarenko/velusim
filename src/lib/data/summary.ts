@@ -1,4 +1,4 @@
-import { getPlan, formatData, plansFor } from "@/lib/data/plans";
+import { getPlan, getGlobalPlan, formatData, plansFor } from "@/lib/data/plans";
 import { getCountry } from "@/lib/data/countries";
 
 export interface PlanSummary {
@@ -13,26 +13,20 @@ export interface PlanSummary {
   price: number;
 }
 
-const GLOBAL: Record<string, { data: string; days: number; price: number }> = {
-  "global-1-7": { data: "1 GB", days: 7, price: 9 },
-  "global-3-30": { data: "3 GB", days: 30, price: 22 },
-  "global-10-30": { data: "10 GB", days: 30, price: 45 },
-  "global-unl-15": { data: "Unlimited", days: 15, price: 69 },
-};
 
 /** Resolve a plan id (country or global) into a display summary for checkout. */
 export function resolvePlanSummary(id: string | undefined): PlanSummary | null {
   if (!id) return null;
 
   if (id.startsWith("global-")) {
-    const g = GLOBAL[id];
+    const g = getGlobalPlan(id);
     if (!g) return null;
     return {
       id,
-      title: "Global plan · 130+ countries",
+      title: `Global plan · ${g.countries} countries`,
       flag: "🌍",
       coords: "worldwide",
-      data: g.data,
+      data: `${g.dataGb} GB`,
       days: g.days,
       network: "Multi-network",
       speed: "4G/5G",

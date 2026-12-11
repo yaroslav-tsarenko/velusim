@@ -133,6 +133,14 @@ const PDF_NOTE = "<p>A PDF invoice is attached to this email.</p>";
 /** Invoice email; when eSIMs are given, adds their QR codes and manual install details. */
 export function invoiceEmail(data: InvoiceEmailData): Pick<Mail, "subject" | "html" | "text"> {
   const body = invoiceBody(data);
+  if (data.esims && data.esims.length === 0) {
+    const pending = (str: string) =>
+      str.replace(
+        /(Your eSIM has been issued and is ready to install from your account\.|Your \d+ eSIMs have been issued and are ready to install from your account\.)/,
+        "Your payment is confirmed. Your eSIM is being prepared and will be emailed to you shortly.",
+      );
+    return { subject: body.subject, html: pending(body.html), text: pending(body.text) };
+  }
   if (!data.esims?.length) return body;
   const { html, text } = esimSection(data.esims);
   const intro = (s: string) =>
@@ -170,12 +178,17 @@ function esimQrCid(i: number): string {
   return `esim-qr-${i + 1}@velusim`;
 }
 
+/** `LPA:1$smdp.io$K2-ABC` → `K2-ABC` (what a phone asks for as "Activation code" on manual install). */
+function manualCode(activationCode: string): string {
+  return activationCode.startsWith("LPA:") ? (activationCode.split("$")[2] ?? activationCode) : activationCode;
+}
+
 function esimSection(esims: EsimForMail[]): { html: string; text: string } {
   const many = esims.length > 1;
   const blocks = esims
     .map((e, i) => {
       const heading = `${many ? `eSIM ${i + 1} of ${esims.length}: ` : ""}${e.title} · ${e.dataLabel} · ${e.days} days`;
-      return `<div style="margin:16px 0;padding:16px;border:1px solid #e3e0d8;border-radius:12px"><p style="margin:0 0 8px;font-weight:bold">${escapeHtml(heading)}</p><img src="cid:${esimQrCid(i)}" width="180" height="180" alt="eSIM QR code" style="display:block;width:180px;height:180px"/><p style="margin:12px 0 2px;color:#697;font-size:12px">SM-DP+ address</p><p style="margin:0;font-family:monospace;font-size:13px">${escapeHtml(e.smdpAddress)}</p><p style="margin:10px 0 2px;color:#697;font-size:12px">Activation code</p><p style="margin:0;font-family:monospace;font-size:13px;word-break:break-all">${escapeHtml(e.activationCode)}</p></div>`;
+      return `<div style="margin:16px 0;padding:16px;border:1px solid #e3e0d8;border-radius:12px"><p style="margin:0 0 8px;font-weight:bold">${escapeHtml(heading)}</p><img src="cid:${esimQrCid(i)}" width="180" height="180" alt="eSIM QR code" style="display:block;width:180px;height:180px"/><p style="margin:12px 0 2px;color:#697;font-size:12px">SM-DP+ address</p><p style="margin:0;font-family:monospace;font-size:13px">${escapeHtml(e.smdpAddress)}</p><p style="margin:10px 0 2px;color:#697;font-size:12px">Activation code</p><p style="margin:0;font-family:monospace;font-size:13px;word-break:break-all">${escapeHtml(manualCode(e.activationCode))}</p></div>`;
     })
     .join("");
   const html = `<h3 style="margin:24px 0 4px">Install your eSIM${many ? "s" : ""}</h3><p style="margin:0">On your phone go to Settings → Mobile data → Add eSIM and scan the QR code${many ? " for each eSIM" : ""}, or enter the SM-DP+ address and activation code manually. Install before you travel; the plan starts when it first connects at your destination.</p>${blocks}`;
@@ -183,7 +196,7 @@ function esimSection(esims: EsimForMail[]): { html: string; text: string } {
     `Install your eSIM${many ? "s" : ""}: scan the attached QR code${many ? "s" : ""} (Settings → Mobile data → Add eSIM) or enter these details manually.`,
     ...esims.map(
       (e, i) =>
-        `\n${many ? `eSIM ${i + 1} of ${esims.length}: ` : ""}${e.title} · ${e.dataLabel} · ${e.days} days\nSM-DP+ address: ${e.smdpAddress}\nActivation code: ${e.activationCode}`,
+        `\n${many ? `eSIM ${i + 1} of ${esims.length}: ` : ""}${e.title} · ${e.dataLabel} · ${e.days} days\nSM-DP+ address: ${e.smdpAddress}\nActivation code: ${manualCode(e.activationCode)}`,
     ),
   ].join("\n");
   return { html, text };
