@@ -1,27 +1,44 @@
 import "server-only";
-import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import { Pool } from "pg";
 
-let cached: NeonQueryFunction<false, false> | null = null;
+/** Tagged-template SQL client: `await sql()\`SELECT ... ${x}\`` resolves to rows. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type SqlTag = <T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T[]>;
+
+let cached: SqlTag | null = null;
 let schemaReady: Promise<void> | null = null;
 
 export function hasDatabase(): boolean {
   return Boolean(process.env.DATABASE_URL);
 }
 
+function makeTag(url: string): SqlTag {
+  const u = new URL(url);
+  const remote = /neon\.tech$/.test(u.hostname);
+  u.searchParams.delete("sslmode");
+  u.searchParams.delete("channel_binding");
+  const pool = new Pool({
+    connectionString: u.toString(),
+    max: 10,
+    ssl: remote ? { rejectUnauthorized: false } : false,
+  });
+  return (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const text = strings.reduce((acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ""), "");
+    const res = await pool.query(text, values);
+    return res.rows;
+  }) as SqlTag;
+}
+
 /**
- * Neon serverless SQL client. Throws a readable error when DATABASE_URL is
- * missing so the auth flows fail loudly instead of hitting an opaque driver
- * error. Provision a Postgres database (Neon via the Vercel Marketplace) and
- * set DATABASE_URL to enable persistence.
+ * Postgres client (node-postgres pool; works with the VPS Postgres and Neon).
+ * Throws a readable error when DATABASE_URL is missing.
  */
-export function sql(): NeonQueryFunction<false, false> {
+export function sql(): SqlTag {
   const url = process.env.DATABASE_URL;
   if (!url) {
-    throw new Error(
-      "DATABASE_URL is not set. Provision a Postgres database (Neon via the Vercel Marketplace) and add DATABASE_URL to your environment.",
-    );
+    throw new Error("DATABASE_URL is not set.");
   }
-  if (!cached) cached = neon(url);
+  if (!cached) cached = makeTag(url);
   return cached;
 }
 
