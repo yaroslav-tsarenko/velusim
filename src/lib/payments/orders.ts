@@ -413,6 +413,9 @@ export async function processOrderPayment(
       // issue earlier (e.g. Yesim was down); never re-issue or re-mail otherwise.
       const missing = order.planId !== "wallet-topup" && order.esims.length < expandUnits(order.items).length;
       if (!missing) return order;
+      // A notification that arrives while the first one is still issuing must
+      // not issue again: only retry once the first run has had time to finish.
+      if (Date.now() - new Date(order.completedAt).getTime() < 2 * 60 * 1000) return order;
       const before = order.esims.length;
       const esims = await issueOrderEsims(order);
       if (esims.length > before) await deliverInvoiceMail({ ...order, esims });
@@ -420,6 +423,23 @@ export async function processOrderPayment(
     }
 
     const isWalletTopUp = order.planId === "wallet-topup";
+
+    // Claim the order before crediting or issuing anything. Two notifications
+    // for the same payment can arrive at once; only the one that flips the
+    // status gets past this point, so the balance is credited exactly once.
+    if (hasDatabase()) {
+      const claimed = await sql()`
+        UPDATE orders
+        SET status = 'processed',
+            completed_at = ${now},
+            raw_provider_status = ${options?.rawStatus ?? "processed"},
+            provider_invoice_id = COALESCE(provider_invoice_id, ${options?.providerInvoiceId ?? null}),
+            updated_at = ${now}
+        WHERE transaction_ref = ${transactionRef} AND status <> 'processed'
+        RETURNING transaction_ref
+      `;
+      if (claimed.length === 0) return getOrderByRef(transactionRef);
+    }
 
     let activationCode: string | null = null;
     let smdpAddress: string | null = null;
@@ -463,13 +483,10 @@ export async function processOrderPayment(
 
     // Update order status in DB or local store
     if (hasDatabase()) {
+      // Status was already set when the order was claimed above.
       await sql()`
         UPDATE orders
-        SET status = 'processed',
-            completed_at = ${now},
-            raw_provider_status = ${options?.rawStatus ?? "processed"},
-            provider_invoice_id = COALESCE(provider_invoice_id, ${options?.providerInvoiceId ?? null}),
-            esim_activation_code = ${activationCode},
+        SET esim_activation_code = ${activationCode},
             esim_smdp_address = ${smdpAddress},
             updated_at = ${now}
         WHERE transaction_ref = ${transactionRef}

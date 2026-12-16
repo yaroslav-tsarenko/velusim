@@ -5,12 +5,10 @@ import { randomBytes, createHash } from "node:crypto";
 import { z } from "zod";
 import { sql, ensureSchema, hasDatabase } from "./db";
 import { hashPassword, verifyPassword } from "./password";
-import { createSession, destroySession, readSession } from "./session";
+import { createSession, destroySession } from "./session";
 import { getUserByEmail } from "./dal";
 import { registerSchema, loginSchema, forgotSchema, resetSchema } from "./schema";
-import { sendMail, welcomeEmail, welcomeBackEmail, resetEmail, topUpEmail } from "./mailer";
-import { generateTopUpPdf } from "./invoice";
-import { TOP_UP_MIN_EUR, TOP_UP_MAX_EUR } from "@/lib/payments/limits";
+import { sendMail, welcomeEmail, welcomeBackEmail, resetEmail } from "./mailer";
 
 export interface FormState {
   ok?: boolean;
@@ -139,48 +137,3 @@ export async function resetPasswordAction(_prev: FormState, data: FormData): Pro
   redirect("/account");
 }
 
-export async function topUpAction(_prev: FormState, data: FormData): Promise<FormState> {
-  if (!hasDatabase()) return NO_DB;
-  const session = await readSession();
-  if (!session) return { message: "Please sign in first." };
-
-  const amount = Number(data.get("amount"));
-  if (!Number.isFinite(amount) || amount < TOP_UP_MIN_EUR || amount > TOP_UP_MAX_EUR) {
-    return { message: `Enter an amount between €${TOP_UP_MIN_EUR} and €${TOP_UP_MAX_EUR}.` };
-  }
-  const cents = Math.round(amount * 100);
-
-  await ensureSchema();
-  const rows = await sql()`
-    UPDATE users SET balance_cents = balance_cents + ${cents}
-    WHERE id = ${session.userId}
-    RETURNING email, first_name, balance_cents
-  `;
-  await sql()`
-    INSERT INTO transactions (user_id, kind, description, amount_cents)
-    VALUES (${session.userId}, 'topup', ${"Wallet top-up"}, ${cents})
-  `;
-
-  const row = rows[0];
-  if (row) {
-    try {
-      const newBalance = Number(row.balance_cents);
-      const ref = `TOP-${randomBytes(3).toString("hex").toUpperCase()}`;
-      const pdf = await generateTopUpPdf({
-        ref,
-        email: row.email as string,
-        amountCents: cents,
-        balanceCents: newBalance,
-        issuedAt: new Date(),
-      });
-      await sendMail({
-        to: row.email as string,
-        ...topUpEmail(row.first_name ?? undefined, cents, newBalance),
-        attachments: [{ filename: `topup-${ref}.pdf`, content: pdf }],
-      });
-    } catch (err) {
-      console.error("[topup] receipt email failed:", err);
-    }
-  }
-  return { ok: true, message: "Balance updated." };
-}
