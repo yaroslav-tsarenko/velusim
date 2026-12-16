@@ -115,7 +115,7 @@ export function Header({ account }: { account: AccountSummary | null }) {
               aria-label="Open menu"
               aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen(true)}
-              className="ml-1 grid size-10 place-items-center rounded-full text-ink transition-colors hover:bg-surface lg:hidden"
+              className="ml-0.5 grid size-9 place-items-center rounded-full text-ink transition-colors hover:bg-surface sm:ml-1 sm:size-10 lg:hidden"
             >
               <Menu className="size-5" />
             </button>
@@ -187,7 +187,7 @@ function IconLink({
       href={href}
       aria-label={label}
       title={label}
-      className="relative grid size-10 place-items-center rounded-full text-ink transition-colors duration-[var(--dur-fast)] hover:bg-surface hover:text-emerald"
+      className="relative grid size-9 place-items-center rounded-full text-ink transition-colors sm:size-10 duration-[var(--dur-fast)] hover:bg-surface hover:text-emerald"
     >
       {icon}
       {count ? (
