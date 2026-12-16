@@ -80,21 +80,22 @@ export function logCorefyEvent(entry: LogEntry): void {
   const dateStr = now.toISOString().slice(0, 10);
   const logDir = path.resolve(process.cwd(), "storage", "logs");
 
+  const payload = {
+    timestamp: now.toISOString(),
+    ...entry,
+    details: entry.details ? (maskSensitive(entry.details) as Record<string, unknown>) : undefined,
+  };
+  const line = JSON.stringify(payload);
+
+  // stdout always works (container logs, Vercel logs); the file is best-effort.
+  console.log(`[corefy] ${line}`);
+
   try {
     if (!fs.existsSync(logDir)) {
       fs.mkdirSync(logDir, { recursive: true });
     }
-
-    const payload = {
-      timestamp: now.toISOString(),
-      ...entry,
-      details: entry.details ? (maskSensitive(entry.details) as Record<string, unknown>) : undefined,
-    };
-
-    const line = JSON.stringify(payload) + "\n";
-    const logFilePath = path.join(logDir, `corefy-${dateStr}.log`);
-    fs.appendFileSync(logFilePath, line, "utf8");
-  } catch (err) {
-    console.error("[corefy-logger] Failed to write to log file:", err);
+    fs.appendFileSync(path.join(logDir, `corefy-${dateStr}.log`), line + "\n", "utf8");
+  } catch {
+    // read-only or missing storage dir: stdout above already has the event
   }
 }
