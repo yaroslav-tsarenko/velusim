@@ -35,7 +35,7 @@ export function Section({
       id={id}
       className={cn(
         "relative",
-        overflowVisible ? "overflow-visible" : "overflow-hidden",
+        overflowVisible ? "overflow-x-clip overflow-y-visible" : "overflow-hidden",
         bands[band],
         aurora && "bg-aurora-sky",
         className,
